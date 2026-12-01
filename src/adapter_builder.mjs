@@ -383,7 +383,7 @@ function buildAgentFrontmatter(agentName, config, mcpToolRef) {
     tools.push(config.tools.resume);
   }
   if (config.mcp.style !== 'wrapper') {
-    for (const mcpName of ['weave_discover_agents', 'weave_update', 'weave_read']) {
+    for (const mcpName of ['weave_init', 'weave_discover_agents', 'weave_update', 'weave_read']) {
       tools.push(mcpToolRef(mcpName));
     }
   }
@@ -544,16 +544,16 @@ export function buildTemplateContext(config) {
       : `via \`${tools.resume}\``;
 
     stageOrchProtocolAPost = isAgy
-      ? `Immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`). Route intra-stage audit/handoff loops via \`${tools.resume}\` (max declared cycles, default 2).`
-      : `Immediately persist \`${handle}\` (when UUID-formatted) via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`). Route intra-stage audit/handoff loops ${viaResume} (max declared cycles, default 2).`;
+      ? `Immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`). Route intra-stage audit/handoff loops via \`${tools.resume}\` (max declared cycles, default 2) — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`), spawn a fresh \`${tools.subagent}\` instead of \`${tools.resume}\`, and persist the new \`${handle}\` via \`weave_update\`.`
+      : `Immediately persist \`${handle}\` (when UUID-formatted) via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`). Route intra-stage audit/handoff loops ${viaResume} (max declared cycles, default 2) — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`), spawn a fresh \`${tools.subagent}\` instead of resuming, and persist the new \`${handle}\` via \`weave_update\`.`;
 
     stageOrchIdlePreservation = tools.manageSubagents
       ? `Leave all child subagents **idle** (NEVER call \`${tools.manageSubagents}\` or \`kill\` any child session, preserving worker conversations for downstream surgical edits).`
       : 'Leave all child subagents **idle** (NEVER terminate or discard child session IDs, preserving worker sessions for downstream surgical edits).';
 
     stageOrchModeBDispatch = isAgy
-      ? `Dispatch each child via \`${tools.subagent}\` (\`TypeName: "<child_type>"\`, \`Role: "<child_id>"\`, omit \`Model\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`), and route audit revisions via \`${tools.resume}\` (max 2 cycles).`
-      : `Dispatch each child via \`${tools.subagent}\` (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), persist \`${handle}\` (when UUID-formatted) via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`), and route audit revisions ${viaResume} (max 2 cycles).`;
+      ? `Dispatch each child via \`${tools.subagent}\` (\`TypeName: "<child_type>"\`, \`Role: "<child_id>"\`, omit \`Model\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`), and route audit revisions via \`${tools.resume}\` (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\`).`
+      : `Dispatch each child via \`${tools.subagent}\` (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), persist \`${handle}\` (when UUID-formatted) via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`), and route audit revisions ${viaResume} (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\`).`;
 
     stageOrchModeBIdle = tools.manageSubagents
       ? 'leave all children idle (never `kill`)'
@@ -561,14 +561,14 @@ export function buildTemplateContext(config) {
 
     stageOrchSection3 = isAgy
       ? [
-          `## 3. Surgical Revision Resume (\`${tools.resume}\`)`,
+          `## 3. Surgical Revision Resume (\`${tools.resume}\`) & Reset Exception`,
           '',
-          `When resumed via \`${tools.resume}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), retrieve the target worker's \`conversation_id\` (from session memory or \`weave_read\` / \`weave_discover_agents\`), forward feedback via \`${tools.resume}\` (never spawn duplicate workers), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
+          `When resumed via \`${tools.resume}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), retrieve the target worker's \`conversation_id\` (from session memory or \`weave_read\` / \`weave_discover_agents\`), forward feedback via \`${tools.resume}\` (never spawn duplicate workers — **exception**: if instructed to \`reset <agent>\` for a fresh review round, call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
         ].join('\n')
       : [
-          `## 3. Surgical Revision Resume (\`${tools.resume}\`)`,
+          `## 3. Surgical Revision Resume (\`${tools.resume}\`) & Reset Exception`,
           '',
-          `When resumed via \`${tools.resume}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), retrieve the target worker's session handle (\`${handle}\` / \`conversation_id\` from session memory or \`weave_read\` / \`weave_discover_agents\`), forward feedback ${viaResume} (never spawn duplicate workers), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
+          `When resumed via \`${tools.resume}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), retrieve the target worker's session handle (\`${handle}\` / \`conversation_id\` from session memory or \`weave_read\` / \`weave_discover_agents\`), forward feedback ${viaResume} (never spawn duplicate workers — **exception**: if instructed to \`reset <agent>\` for a fresh review round, call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
         ].join('\n');
 
     orchKeepStageIdle = tools.manageSubagents
@@ -576,8 +576,8 @@ export function buildTemplateContext(config) {
       : `**Keep \`stage_orchestrator\` Idle**: Once a stage finishes, leave its \`stage_orchestrator\` session **idle** (zero token cost). **NEVER** discard its session handle—preserving descendant worker sessions for downstream surgical ${resumeActionVerb} revisions.`;
 
     orchProtocolABody = isAgy
-      ? `Dispatch via \`${tools.subagent}\` using \`TypeName: "<filename_stem_of_instructions_file>"\` and \`Role: "<agent_id>"\` (omit \`Model\`; never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`).`
-      : `Dispatch via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Persist \`${handle}\` (when UUID-formatted) via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`).`;
+      ? `Dispatch via \`${tools.subagent}\` using \`TypeName: "<filename_stem_of_instructions_file>"\` and \`Role: "<agent_id>"\` (omit \`Model\`; never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`). For revisions, resume via \`${tools.resume}\` unless \`## Execution\` instructs to \`reset <agent>\` for a fresh round — in which case call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`.`
+      : `Dispatch via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Persist \`${handle}\` (when UUID-formatted) via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`). For revisions, resume ${viaResume} unless \`## Execution\` instructs to \`reset <agent>\` for a fresh round — in which case call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`.`;
 
     orchProtocolBTail = tools.manageSubagents
       ? 'Wait for `CLUSTER_COMPLETED` and keep the cluster `stage_orchestrator` session idle (never `kill`).'
@@ -618,25 +618,25 @@ export function buildTemplateContext(config) {
       : `route revisions ${viaResume} to the idle \`stage_orchestrator\` or persisted worker session (\`status: "<stage_slug>/in_progress/iteration_<N>"\`)`;
   } else {
     // Stateless disk-backed revision fallback (e.g. Cursor, Codex)
-    stageOrchProtocolAPost = `Stateless revision fallback: when an intra-stage audit/handoff loop requires revisions (max declared cycles, default 2), re-dispatch the worker via \`${tools.subagent}\` in the same \`Assigned Working Directory: <dir>/\` with the critique bullets so it updates its on-disk deliverables and \`weave.md\` in place.`;
+    stageOrchProtocolAPost = `Stateless revision fallback: when an intra-stage audit/handoff loop requires revisions (max declared cycles, default 2), re-dispatch the worker via \`${tools.subagent}\` in the same \`Assigned Working Directory: <dir>/\` with the critique bullets so it updates its on-disk deliverables and \`weave.md\` in place — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`) first to wipe prior artifacts while preserving static config, then spawn a fresh \`${tools.subagent}\`.`;
 
     stageOrchIdlePreservation =
       'Preserve all child working directories and `weave.md` manifests on disk so downstream surgical revisions can re-enter existing sandboxes without re-provisioning.';
 
-    stageOrchModeBDispatch = `Dispatch each child via \`${tools.subagent}\` (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), and route audit revisions via stateless disk-backed re-dispatch into \`<child_wd>/\` (max 2 cycles).`;
+    stageOrchModeBDispatch = `Dispatch each child via \`${tools.subagent}\` (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), and route audit revisions via stateless disk-backed re-dispatch into \`<child_wd>/\` (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\` first).`;
 
     stageOrchModeBIdle = 'preserve all child working directories on disk';
 
     stageOrchSection3 = [
-      `## 3. Surgical Revision Fallback (Stateless Disk-Backed Re-Dispatch via \`${tools.subagent}\`)`,
+      `## 3. Surgical Revision Fallback (Stateless Disk-Backed Re-Dispatch via \`${tools.subagent}\`) & Reset Exception`,
       '',
-      `When re-dispatched via \`${tools.subagent}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), inspect the stage's existing worker workspaces via \`weave_read\` / \`weave_discover_agents\`, re-dispatch ONLY the target worker in its existing \`<dir>/\` CWD with the revision bullets so it updates deliverables on disk in place (never create duplicate worker folders), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
+      `When re-dispatched via \`${tools.subagent}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), inspect the stage's existing worker workspaces via \`weave_read\` / \`weave_discover_agents\`, re-dispatch ONLY the target worker in its existing \`<dir>/\` CWD with the revision bullets so it updates deliverables on disk in place (never create duplicate worker folders; if instructed to \`reset <agent>\` for a fresh review round, call \`weave_init({"dir": "<dir>", "reset": true})\` before spawning a fresh \`${tools.subagent}\`), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
     ].join('\n');
 
     orchKeepStageIdle =
       '**Preserve Stage Sandboxes for Stateless Revisions**: Once a stage finishes, keep all `runs/<context_slug>/<stage_slug>/agents/*` directories and `weave.md` manifests intact on disk so downstream surgical edits can re-dispatch into existing worker sandboxes without re-provisioning.';
 
-    orchProtocolABody = `Dispatch via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). For revisions, re-dispatch the worker in the same \`<dir>/\` CWD so it updates on-disk artifacts in place.`;
+    orchProtocolABody = `Dispatch via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). For revisions, re-dispatch the worker in the same \`<dir>/\` CWD so it updates on-disk artifacts in place (or call \`weave_init({"dir": "<dir>", "reset": true})\` first if \`## Execution\` instructs to \`reset <agent>\` for a fresh round).`;
 
     orchProtocolBTail =
       'Wait for `CLUSTER_COMPLETED` and keep all cluster child directories intact on disk.';

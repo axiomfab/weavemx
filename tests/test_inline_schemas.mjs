@@ -185,5 +185,5 @@ test('R7 Provisioner & Stage Orchestrator Audit - Happy Path: provisioner sets i
     'agents/stage_orchestrator.md and .agent/agents/stage_orchestrator.md must remain identical'
   );
   assert.match(stageOrch, /^inheritCustomizations:\s*true$/m);
-  verifyInlineToolSignatures(stageOrch, ['weave_update', 'weave_read', 'weave_discover_agents']);
+  verifyInlineToolSignatures(stageOrch, ['weave_init', 'weave_update', 'weave_read', 'weave_discover_agents']);
 });

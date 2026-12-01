@@ -871,3 +871,130 @@ test('MCP Failure Paths 19 & 20 (R9): rejects invalid conversation_id and missin
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('MCP Tool Call - Happy Path (Issue #36): weave_init(reset: true) wipes workspace, clears conversation_id, preserves static config, and supports overrides', () => {
+  const listRes = captureResponse({ jsonrpc: '2.0', id: 70, method: 'tools/list', params: {} });
+  const initTool = listRes.result.tools.find(t => t.name === 'weave_init');
+  assert.ok(initTool.inputSchema.properties.reset);
+  assert.equal(initTool.inputSchema.properties.reset.type, 'boolean');
+
+  const tmp = createTempDir();
+  const reviewerDir = path.join(tmp, 'runs', 'show_36', 'stage01_review', 'agents', 'reviewer');
+  const round1Uuid = '12345678-1234-4123-8123-1234567890ab';
+
+  // Round 1 init + deliverable + scratch + completion
+  const init1 = captureResponse({
+    jsonrpc: '2.0',
+    id: 71,
+    method: 'tools/call',
+    params: {
+      name: 'weave_init',
+      arguments: {
+        dir: reviewerDir,
+        status: 'initialized',
+        instructions_file: '.agent/agents/reviewer.md',
+        inputs: ['../writer/draft.md'],
+        outputs: ['audit.md'],
+        conversation_id: round1Uuid
+      }
+    }
+  });
+  assert.equal(init1.result.isError, undefined);
+
+  fs.writeFileSync(path.join(reviewerDir, 'audit.md'), '# Round 1 Audit\nVerdict: FAIL\n', 'utf-8');
+  fs.writeFileSync(path.join(reviewerDir, 'scratch.tmp'), 'temp notes', 'utf-8');
+  callUpdate({ dir: reviewerDir, status: 'completed', outputs: 'audit.md', progress: 'verdict: FAIL' });
+
+  // Reset for Round 2 with only dir + reset: true
+  const resetRes = captureResponse({
+    jsonrpc: '2.0',
+    id: 72,
+    method: 'tools/call',
+    params: {
+      name: 'weave_init',
+      arguments: { dir: reviewerDir, reset: true }
+    }
+  });
+  assert.equal(resetRes.result.isError, undefined, resetRes.result.content[0].text);
+  assert.match(resetRes.result.content[0].text, /WEAVE_INIT_OK/);
+  assert.equal(fs.existsSync(path.join(reviewerDir, 'audit.md')), false);
+  assert.equal(fs.existsSync(path.join(reviewerDir, 'scratch.tmp')), false);
+
+  const readRes = captureResponse({
+    jsonrpc: '2.0',
+    id: 73,
+    method: 'tools/call',
+    params: { name: 'weave_read', arguments: { dir: reviewerDir } }
+  });
+  assert.equal(readRes.result.isError, undefined);
+  const meta = JSON.parse(readRes.result.content[0].text);
+  assert.equal(meta.type, 'agent');
+  assert.equal(meta.status, 'initialized');
+  assert.equal(meta.instructions_file, '.agent/agents/reviewer.md');
+  assert.deepEqual(meta.inputs, ['../writer/draft.md']);
+  assert.deepEqual(meta.outputs, ['audit.md']);
+  assert.equal(meta.conversation_id, null);
+
+  // Explicit overrides on reset: true
+  const overrideRes = captureResponse({
+    jsonrpc: '2.0',
+    id: 74,
+    method: 'tools/call',
+    params: {
+      name: 'weave_init',
+      arguments: {
+        dir: reviewerDir,
+        reset: true,
+        inputs: ['../writer/draft_v2.md'],
+        outputs: ['audit_round2.md']
+      }
+    }
+  });
+  assert.equal(overrideRes.result.isError, undefined);
+  const readOverride = JSON.parse(captureResponse({
+    jsonrpc: '2.0',
+    id: 75,
+    method: 'tools/call',
+    params: { name: 'weave_read', arguments: { dir: reviewerDir } }
+  }).result.content[0].text);
+  assert.equal(readOverride.instructions_file, '.agent/agents/reviewer.md');
+  assert.deepEqual(readOverride.inputs, ['../writer/draft_v2.md']);
+  assert.deepEqual(readOverride.outputs, ['audit_round2.md']);
+  assert.equal(readOverride.status, 'initialized');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('MCP Failure Path 21 (Issue #36): weave_init(reset: true) refuses directory without weave.md and rejects non-boolean reset', () => {
+  const tmp = createTempDir();
+  const safeDir = path.join(tmp, 'non_agent');
+  fs.mkdirSync(safeDir, { recursive: true });
+  fs.writeFileSync(path.join(safeDir, 'precious.txt'), 'safe', 'utf-8');
+
+  const noWeaveRes = captureResponse({
+    jsonrpc: '2.0',
+    id: 76,
+    method: 'tools/call',
+    params: {
+      name: 'weave_init',
+      arguments: { dir: safeDir, reset: true }
+    }
+  });
+  assert.equal(noWeaveRes.result.isError, true);
+  assert.match(noWeaveRes.result.content[0].text, /CRITICAL: Refusing to reset directory without existing weave\.md/);
+  assert.equal(fs.existsSync(path.join(safeDir, 'precious.txt')), true);
+
+  const badTypeRes = captureResponse({
+    jsonrpc: '2.0',
+    id: 77,
+    method: 'tools/call',
+    params: {
+      name: 'weave_init',
+      arguments: { dir: safeDir, reset: 'yes' }
+    }
+  });
+  assert.equal(badTypeRes.result.isError, true);
+  assert.match(badTypeRes.result.content[0].text, /CRITICAL: reset must be a boolean/);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

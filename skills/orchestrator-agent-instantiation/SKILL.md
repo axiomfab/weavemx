@@ -7,7 +7,7 @@ description: >-
 
 # 🛠️ Phase 1: Orchestrator Agent Instantiation
 
-> **Note**: Already inlined in `weave-orchestrator`. Skip reading this skill when `weave-orchestrator` is loaded. Do **NOT** read `<appDataDir>/mcp/weavemx_weave/*.json` unless an unexpected schema error occurs (`weave_init`: `{"dir": string, "type"?: "agent"|"orchestrator", "status"?: string, "instructions_file"?: string, "inputs"?: string[], "outputs"?: string|string[], "conversation_id"?: string}`).
+> **Note**: Already inlined in `weave-orchestrator`. Skip reading this skill when `weave-orchestrator` is loaded. Do **NOT** read `<appDataDir>/mcp/weavemx_weave/*.json` unless an unexpected schema error occurs (`weave_init`: `{"dir": string, "type"?: "agent"|"orchestrator", "status"?: string, "instructions_file"?: string, "inputs"?: string[], "outputs"?: string|string[], "conversation_id"?: string, "reset"?: boolean}`).
 
 1. **Delegate to Provisioner**: Invoke `provisioner` (`TypeName: "provisioner"` or `"weavemx:provisioner"`, `Model: "flash"`, `Role: "provisioner"`):
    ```markdown

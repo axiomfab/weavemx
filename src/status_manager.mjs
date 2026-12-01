@@ -129,7 +129,7 @@ export function validateConversationId(conversationId) {
 }
 
 /**
- * Initializes a new weave.md in target directory.
+ * Initializes a new weave.md in target directory, or resets an existing agent workspace when `reset: true`.
  * @param {string} targetDir
  * @param {string | Record<string, unknown>} [type='agent']
  * @param {string} [initialStatus='not_started']
@@ -137,9 +137,10 @@ export function validateConversationId(conversationId) {
  * @param {string[] | null} [inputs=null]
  * @param {string | string[] | null} [outputs=null]
  * @param {string} [conversationId=undefined]
+ * @param {boolean} [reset=false]
  * @returns {{ success: boolean, message: string, path: string }}
  */
-export function weaveInit(targetDir, type = 'agent', initialStatus = 'not_started', instructionsFile = null, inputs = null, outputs = null, conversationId = undefined) {
+export function weaveInit(targetDir, type = undefined, initialStatus = undefined, instructionsFile = undefined, inputs = undefined, outputs = undefined, conversationId = undefined, reset = undefined) {
   if (!targetDir || typeof targetDir !== 'string') {
     throw new TypeError('CRITICAL: Target directory must be a non-empty string.');
   }
@@ -147,23 +148,124 @@ export function weaveInit(targetDir, type = 'agent', initialStatus = 'not_starte
     throw new Error(`CRITICAL: Target directory must be an absolute path (received relative path: "${targetDir}"). Provide the full workspace path.`);
   }
 
-  let resolvedType = type;
-  let resolvedStatus = initialStatus;
-  let resolvedInstructions = instructionsFile;
-  let resolvedInputs = inputs;
-  let resolvedOutputs = outputs;
-  let resolvedConversationId = conversationId;
+  let hasExplicitType = false;
+  let hasExplicitStatus = false;
+  let hasExplicitInstructions = false;
+  let hasExplicitInputs = false;
+  let hasExplicitOutputs = false;
+  let hasExplicitConversationId = false;
+
+  let explicitType = undefined;
+  let explicitStatus = undefined;
+  let explicitInstructions = undefined;
+  let explicitInputs = undefined;
+  let explicitOutputs = undefined;
+  let explicitConversationId = undefined;
+  let resolvedReset = false;
 
   if (typeof type === 'object' && type !== null) {
-    resolvedType = type.type || 'agent';
-    resolvedStatus = type.status || 'not_started';
-    resolvedInstructions = type.instructions_file || type.instructionsFile || null;
-    resolvedInputs = type.inputs !== undefined ? type.inputs : null;
-    resolvedOutputs = type.outputs !== undefined ? type.outputs : null;
-    resolvedConversationId = type.conversation_id !== undefined
-      ? type.conversation_id
-      : (type.conversationId !== undefined ? type.conversationId : undefined);
+    if (Array.isArray(type)) {
+      throw new TypeError('CRITICAL: Type must be either "agent" or "orchestrator".');
+    }
+    if (type.type !== undefined) {
+      hasExplicitType = true;
+      explicitType = type.type;
+    }
+    if (type.status !== undefined) {
+      hasExplicitStatus = true;
+      explicitStatus = type.status;
+    }
+    if (type.instructions_file !== undefined || type.instructionsFile !== undefined) {
+      hasExplicitInstructions = true;
+      explicitInstructions = type.instructions_file !== undefined ? type.instructions_file : type.instructionsFile;
+    }
+    if (type.inputs !== undefined) {
+      hasExplicitInputs = true;
+      explicitInputs = type.inputs;
+    }
+    if (type.outputs !== undefined) {
+      hasExplicitOutputs = true;
+      explicitOutputs = type.outputs;
+    }
+    if (type.conversation_id !== undefined || type.conversationId !== undefined) {
+      hasExplicitConversationId = true;
+      explicitConversationId = type.conversation_id !== undefined ? type.conversation_id : type.conversationId;
+    }
+    if (type.reset !== undefined) {
+      resolvedReset = type.reset;
+    }
+  } else {
+    if (type !== undefined) {
+      hasExplicitType = true;
+      explicitType = type;
+    }
+    if (initialStatus !== undefined) {
+      hasExplicitStatus = true;
+      explicitStatus = initialStatus;
+    }
+    if (instructionsFile !== undefined) {
+      hasExplicitInstructions = true;
+      explicitInstructions = instructionsFile;
+    }
+    if (inputs !== undefined) {
+      hasExplicitInputs = true;
+      explicitInputs = inputs;
+    }
+    if (outputs !== undefined) {
+      hasExplicitOutputs = true;
+      explicitOutputs = outputs;
+    }
+    if (conversationId !== undefined) {
+      hasExplicitConversationId = true;
+      explicitConversationId = conversationId;
+    }
+    if (reset !== undefined) {
+      resolvedReset = reset;
+    }
   }
+
+  if (typeof resolvedReset !== 'boolean') {
+    throw new TypeError('CRITICAL: reset must be a boolean.');
+  }
+
+  const resolvedDir = path.resolve(targetDir);
+  const statusPath = path.join(resolvedDir, 'weave.md');
+
+  let snapType = 'agent';
+  let snapInstructions = null;
+  let snapInputs = null;
+  let snapOutputs = null;
+
+  if (resolvedReset) {
+    if (!fs.existsSync(statusPath) || !fs.statSync(statusPath).isFile()) {
+      throw new Error(`CRITICAL: Refusing to reset directory without existing weave.md: ${resolvedDir}`);
+    }
+    const existingContent = fs.readFileSync(statusPath, 'utf-8');
+    const { frontmatter: existingFm } = parseFrontmatter(existingContent);
+
+    if (existingFm.type === 'agent' || existingFm.type === 'orchestrator') {
+      snapType = existingFm.type;
+    }
+    if (existingFm.instructions_file !== undefined && existingFm.instructions_file !== null) {
+      snapInstructions = String(existingFm.instructions_file);
+    }
+    if (Array.isArray(existingFm.inputs)) {
+      snapInputs = existingFm.inputs.map(String);
+    }
+    const rawExistingOutputs = existingFm.outputs !== undefined ? existingFm.outputs : existingFm.deliverable;
+    if (Array.isArray(rawExistingOutputs)) {
+      snapOutputs = rawExistingOutputs.map(String);
+    } else if (rawExistingOutputs !== undefined && rawExistingOutputs !== null && String(rawExistingOutputs).trim()) {
+      snapOutputs = [String(rawExistingOutputs)];
+    }
+  }
+
+  const resolvedType = hasExplicitType ? explicitType : snapType;
+  const resolvedStatus = hasExplicitStatus ? explicitStatus : (resolvedReset ? 'initialized' : 'not_started');
+  const resolvedInstructions = hasExplicitInstructions ? explicitInstructions : snapInstructions;
+  const resolvedInputs = hasExplicitInputs ? explicitInputs : snapInputs;
+  const resolvedOutputs = hasExplicitOutputs ? explicitOutputs : snapOutputs;
+  const resolvedConversationId = hasExplicitConversationId ? explicitConversationId : undefined;
 
   const validTypes = ['agent', 'orchestrator'];
   if (!validTypes.includes(resolvedType)) {
@@ -183,15 +285,17 @@ export function weaveInit(targetDir, type = 'agent', initialStatus = 'not_starte
     ? validateConversationId(resolvedConversationId)
     : null;
 
-  const resolvedDir = path.resolve(targetDir);
   if (resolvedType === 'orchestrator') {
     assertStatusMatchesTarget(resolvedDir, 'orchestrator', resolvedStatus);
   }
-  if (!fs.existsSync(resolvedDir)) {
+
+  if (resolvedReset) {
+    fs.rmSync(resolvedDir, { recursive: true, force: true });
+    fs.mkdirSync(resolvedDir, { recursive: true });
+  } else if (!fs.existsSync(resolvedDir)) {
     fs.mkdirSync(resolvedDir, { recursive: true });
   }
 
-  const statusPath = path.join(resolvedDir, 'weave.md');
   const now = new Date().toISOString();
 
   const frontmatter = {
@@ -206,14 +310,16 @@ export function weaveInit(targetDir, type = 'agent', initialStatus = 'not_starte
 
   const agentName = path.basename(resolvedDir);
   const initialBody = resolvedType === 'orchestrator'
-    ? `# Pipeline Status\n\n- ${now}: \`${resolvedStatus}\` - Pipeline execution initialized\n`
-    : `# ${agentName} Status\n\n- ${now}: \`${resolvedStatus}\` - Initialized status\n`;
+    ? `# Pipeline Status\n\n- ${now}: \`${resolvedStatus}\` - Pipeline execution ${resolvedReset ? 'reset' : 'initialized'}\n`
+    : `# ${agentName} Status\n\n- ${now}: \`${resolvedStatus}\` - ${resolvedReset ? 'Reset and initialized status' : 'Initialized status'}\n`;
 
   fs.writeFileSync(statusPath, serializeStatus(frontmatter, initialBody), 'utf-8');
 
   return {
     success: true,
-    message: `WEAVE_INIT_OK: Initialized ${resolvedType} weave at ${statusPath}`,
+    message: resolvedReset
+      ? `WEAVE_INIT_OK: Reset and initialized ${resolvedType} weave at ${statusPath}`
+      : `WEAVE_INIT_OK: Initialized ${resolvedType} weave at ${statusPath}`,
     path: statusPath
   };
 }

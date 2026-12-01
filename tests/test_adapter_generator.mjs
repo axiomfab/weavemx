@@ -111,6 +111,7 @@ test('Multi-Platform Contracts (#24) - Happy Path: Claude Code, Codex, and Curso
       assert.deepEqual(frontmatter.tools, [
         'Read',
         'Task',
+        'mcp__weavemx_weave__weave_init',
         'mcp__weavemx_weave__weave_discover_agents',
         'mcp__weavemx_weave__weave_update',
         'mcp__weavemx_weave__weave_read'

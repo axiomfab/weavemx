@@ -143,6 +143,7 @@ test('Cursor Installer (#25) - Happy Path: installs valid .mdc rules, agents, an
     assert.deepEqual(stageFm.tools, [
       'read_file',
       'mcp_task',
+      'mcp_weavemx_weave_weave_init',
       'mcp_weavemx_weave_weave_discover_agents',
       'mcp_weavemx_weave_weave_update',
       'mcp_weavemx_weave_weave_read'

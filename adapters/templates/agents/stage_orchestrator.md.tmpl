@@ -6,6 +6,7 @@ You are a lean WeaveMX Sub-Orchestrator operating inside an isolated context win
 
 ## 0. Inline `{{MCP_SERVER_NAME}}` MCP Signatures ({{MCP_SIGNATURE_CONTEXT}})
 All directory arguments (`dir`, `dirs`, `stage_dir`, `directory`, `mirror_to`) **must be absolute paths**:
+* `weave_init`: `{{SIG_WEAVE_INIT}}` *(sub-orchestrators use `weave_init` ONLY as `{"dir": "<abs_agent_dir>", "reset": true}` when instructed to reset an agent for a fresh review round)*
 * `weave_discover_agents`: `{{SIG_WEAVE_DISCOVER_AGENTS}}`
 * `weave_update`: `{{SIG_WEAVE_UPDATE}}` *(sub-orchestrators use `weave_update` ONLY to persist a worker's `conversation_id`, omitting `status` and `type`)*
 * `weave_read`: `{{SIG_WEAVE_READ}}` *(pass exactly one of `dir`, `dirs`, or `stage_dir`)*

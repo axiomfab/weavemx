@@ -110,13 +110,16 @@ export function handleMessage(msg) {
         if (!targetDir || typeof targetDir !== 'string') {
           throw new Error("CRITICAL: 'dir' argument is required and must be an absolute path.");
         }
-        const type = args.type || 'agent';
-        const status = args.status || 'not_started';
-        const instructionsFile = args.instructions_file || null;
-        const inputs = args.inputs !== undefined ? args.inputs : null;
-        const outputs = args.outputs !== undefined ? args.outputs : null;
-        const conversationId = args.conversation_id !== undefined ? args.conversation_id : undefined;
-        const res = weaveInit(targetDir, type, status, instructionsFile, inputs, outputs, conversationId);
+        const initOptions = {
+          ...(args.type !== undefined ? { type: args.type } : {}),
+          ...(args.status !== undefined ? { status: args.status } : {}),
+          ...(args.instructions_file !== undefined ? { instructions_file: args.instructions_file } : {}),
+          ...(args.inputs !== undefined ? { inputs: args.inputs } : {}),
+          ...(args.outputs !== undefined ? { outputs: args.outputs } : {}),
+          ...(args.conversation_id !== undefined ? { conversation_id: args.conversation_id } : {}),
+          ...(args.reset !== undefined ? { reset: args.reset } : {})
+        };
+        const res = weaveInit(targetDir, initOptions);
         resultText = res.message;
       } else if (name === 'weave_update' || name === 'status_update') {
         const targetDir = args.dir;

@@ -14,7 +14,7 @@ description: >-
 ## 0. Inline `weavemx_weave` MCP Signatures (`ServerName: "weavemx_weave"`)
 
 All directory and mirror arguments (`dir`, `dirs`, `stage_dir`, `directory`, `mirror_to`) **must be absolute paths**:
-* `weave_init`: `{"dir": string, "type"?: "agent"|"orchestrator", "status"?: string, "instructions_file"?: string, "inputs"?: string[], "outputs"?: string|string[], "conversation_id"?: string}`
+* `weave_init`: `{"dir": string, "type"?: "agent"|"orchestrator", "status"?: string, "instructions_file"?: string, "inputs"?: string[], "outputs"?: string|string[], "conversation_id"?: string, "reset"?: boolean}`
 * `weave_update`: `{"dir": string, "status"?: string, "type"?: "agent"|"orchestrator", "progress"?: string, "outputs"?: string|string[], "conversation_id"?: string, "mirror_to"?: string}`
 * `weave_verify`: `{"dir": string, "expected_role"?: string}`
 * `weave_read`: `{"dir"?: string, "dirs"?: string[], "stage_dir"?: string, "expected_outputs"?: string|string[]|null, "expected_status"?: string, "mirror_to"?: string}` *(pass exactly one of `dir`, `dirs`, or `stage_dir`; `mirror_to` is `dir`-only)*
@@ -26,7 +26,7 @@ All directory and mirror arguments (`dir`, `dirs`, `stage_dir`, `directory`, `mi
 
 * **Master Execution Root**: Scope every run to `runs/<context_slug>/`. Never write files to `./` or create/modify runtime code, scripts, helpers, or tests.
 * **Universal MCP Status Mandate**: Never read (`view_file` / `read_file`) or edit (`write_to_file` / `write_file`) any `weave.md` file directly.
-  - Root orchestrator calls `weave_init` **ONLY** for master `runs/<context_slug>/weave.md` (never scaffold worker folders or call `weave_init` for stage agents directly).
+  - Root orchestrator calls `weave_init` **ONLY** for master `runs/<context_slug>/weave.md` — or with `{"dir": "<abs_agent_dir>", "reset": true}` in stageless runs when `## Execution` instructs to reset an agent for a fresh round (never scaffold worker folders directly).
   - **Every** master `weave_update` call MUST pass `"type": "orchestrator"` (rejected otherwise); omit `status` and `type` only when persisting a worker's `"conversation_id"` to its `<agent_dir>/weave.md`.
 * **Master Status Grammar `[<stage_slug>/]<state>[/<detail>]`**: `<state>` $\in$ `{not_started, in_progress, waiting, awaiting_review, blocked, completed}`; `<detail>` is optional (e.g. `iteration_2`).
   - **Staged pipelines**: `<stage_slug>` is **required** and must match an existing stage directory (e.g. `stage01_setup/in_progress`, `stage02_concept/awaiting_review`, `<last_stage_slug>/completed`).
@@ -74,7 +74,7 @@ Used directly by the Root Orchestrator **only** in single-file stageless pipelin
    Wait reactively for `PROVISIONING_COMPLETE` without inspecting `weave.md` or `.agent/agents/provisioner.md`.
 2. **Phase 2 — Agent Discovery & Dispatch (Protocols A & B)**:
    - Call `weave_discover_agents` (`{"directory": "<workspace_root>/runs/<context_slug>", "filter_status": "initialized", "limit": 10}`; repeat if `remaining_count > 0`). If `## Execution` specifies `sub-orchestrator`, use **Protocol B**; otherwise use **Protocol A**.
-   - **Protocol A — Direct Sequential or Parallel Workers**: Dispatch via `invoke_subagent` using `TypeName: "<filename_stem_of_instructions_file>"` and `Role: "<agent_id>"` (omit `Model`; never tell the worker to read its own `instructions_file`), passing `Assigned Working Directory: <dir>/`, `Runtime Parameters:` (including `context_slug`), and local-only `Required Output:` (omit if `outputs` is empty). Immediately persist `conversationId` via `weave_update`: `{"dir": "<dir>", "conversation_id": "<conversationId>"}` (omit `status`).
+   - **Protocol A — Direct Sequential or Parallel Workers**: Dispatch via `invoke_subagent` using `TypeName: "<filename_stem_of_instructions_file>"` and `Role: "<agent_id>"` (omit `Model`; never tell the worker to read its own `instructions_file`), passing `Assigned Working Directory: <dir>/`, `Runtime Parameters:` (including `context_slug`), and local-only `Required Output:` (omit if `outputs` is empty). Immediately persist `conversationId` via `weave_update`: `{"dir": "<dir>", "conversation_id": "<conversationId>"}` (omit `status`). For revisions, resume via `send_message` unless `## Execution` instructs to `reset <agent>` for a fresh round — in which case call `weave_init({"dir": "<dir>", "reset": true})`, spawn a fresh `invoke_subagent`, and persist the new `conversationId` via `weave_update`.
    - **Protocol B — Ephemeral Sub-Orchestrator Clusters**: Invoke `TypeName: "stage_orchestrator"` (or `"weavemx:stage_orchestrator"`), `Model: "inherit"`, `Role: "suborchestrator_<unit_id>"` (**never** `TypeName: "self"`, avoiding `18K–27K` main-harness prefill bloat; dispatch concurrently only if `execute in parallel` is declared):
      ```markdown
      Mode: cluster

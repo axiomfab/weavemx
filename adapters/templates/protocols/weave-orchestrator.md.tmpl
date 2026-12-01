@@ -19,7 +19,7 @@ All directory and mirror arguments (`dir`, `dirs`, `stage_dir`, `directory`, `mi
 
 * **Master Execution Root**: Scope every run to `runs/<context_slug>/`. Never write files to `./` or create/modify runtime code, scripts, helpers, or tests.
 * **Universal MCP Status Mandate**: Never read ({{READ_TOOLS_SLASH}}) or edit ({{WRITE_TOOLS_SLASH}}) any `weave.md` file directly.
-  - Root orchestrator calls `weave_init` **ONLY** for master `runs/<context_slug>/weave.md` (never scaffold worker folders or call `weave_init` for stage agents directly).
+  - Root orchestrator calls `weave_init` **ONLY** for master `runs/<context_slug>/weave.md` — or with `{"dir": "<abs_agent_dir>", "reset": true}` in stageless runs when `## Execution` instructs to reset an agent for a fresh round (never scaffold worker folders directly).
   - **Every** master `weave_update` call MUST pass `"type": "orchestrator"` (rejected otherwise); omit `status` and `type` only when persisting a worker's `"conversation_id"` to its `<agent_dir>/weave.md`.
 * **Master Status Grammar `[<stage_slug>/]<state>[/<detail>]`**: `<state>` $\in$ `{not_started, in_progress, waiting, awaiting_review, blocked, completed}`; `<detail>` is optional (e.g. `iteration_2`).
   - **Staged pipelines**: `<stage_slug>` is **required** and must match an existing stage directory (e.g. `stage01_setup/in_progress`, `stage02_concept/awaiting_review`, `<last_stage_slug>/completed`).

@@ -1024,3 +1024,134 @@ test('statusInit & statusUpdate (R9) - Failure Paths: rejects invalid conversati
   fs.rmSync(tmp, { recursive: true, force: true });
   fs.rmSync(runDir, { recursive: true, force: true });
 });
+
+// ---------------------------------------------------------------------------
+// Issue #36: weave_init(reset: true) for fresh review rounds
+// ---------------------------------------------------------------------------
+
+test('statusInit (Issue #36) - Happy Path: reset: true wipes deliverables/scratch and recreates clean weave.md preserving static config', () => {
+  const tmp = createTempDir();
+  const reviewerDir = path.join(tmp, 'runs', 'ctx', 'stage01_review', 'agents', 'reviewer');
+  const oldConvId = '11111111-2222-4333-8444-555555555555';
+
+  statusInit(reviewerDir, {
+    type: 'agent',
+    status: 'initialized',
+    instructions_file: '.agent/agents/reviewer.md',
+    inputs: ['../writer/draft.md', '${PROJECT_DIR}/prompts/rubric.md'],
+    outputs: ['review.md'],
+    conversation_id: oldConvId
+  });
+
+  // Simulate Round 1 deliverables, scratch files, and status log history
+  fs.writeFileSync(path.join(reviewerDir, 'review.md'), '# Round 1 Review\nVerdict: FAIL\n', 'utf-8');
+  fs.mkdirSync(path.join(reviewerDir, 'scratch'), { recursive: true });
+  fs.writeFileSync(path.join(reviewerDir, 'scratch', 'notes.txt'), 'round 1 scratch', 'utf-8');
+  statusUpdate(reviewerDir, 'completed', 'Round 1 finished (verdict: FAIL)', 'review.md');
+
+  // Reset with only { reset: true }
+  const resetRes = statusInit(reviewerDir, { reset: true });
+  assert.equal(resetRes.success, true);
+  assert.match(resetRes.message, /^WEAVE_INIT_OK:/);
+
+  // Prior deliverables and scratch files must be completely deleted
+  assert.equal(fs.existsSync(path.join(reviewerDir, 'review.md')), false);
+  assert.equal(fs.existsSync(path.join(reviewerDir, 'scratch')), false);
+
+  // Recreated weave.md has status: initialized, no conversation_id, no Round 1 history, and preserved static config
+  const rawContent = fs.readFileSync(path.join(reviewerDir, 'weave.md'), 'utf-8');
+  assert.doesNotMatch(rawContent, /Round 1 finished/);
+  assert.doesNotMatch(rawContent, /^conversation_id:/m);
+
+  const readAfter = statusRead(reviewerDir);
+  assert.equal(readAfter.type, 'agent');
+  assert.equal(readAfter.status, 'initialized');
+  assert.equal(readAfter.instructions_file, '.agent/agents/reviewer.md');
+  assert.deepEqual(readAfter.inputs, ['../writer/draft.md', '${PROJECT_DIR}/prompts/rubric.md']);
+  assert.deepEqual(readAfter.outputs, ['review.md']);
+  assert.equal(readAfter.conversation_id, null);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('statusInit (Issue #36) - Override Path: explicitly passed parameters override snapshotted fields on reset: true', () => {
+  const tmp = createTempDir();
+  const reviewerDir = path.join(tmp, 'reviewer');
+
+  statusInit(reviewerDir, {
+    type: 'agent',
+    status: 'initialized',
+    instructions_file: '.agent/agents/reviewer_v1.md',
+    inputs: ['../writer/v1.md'],
+    outputs: ['audit_v1.md'],
+    conversation_id: '11111111-2222-4333-8444-555555555555'
+  });
+  fs.writeFileSync(path.join(reviewerDir, 'audit_v1.md'), 'v1', 'utf-8');
+
+  const newConvId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const resetRes = statusInit(reviewerDir, {
+    reset: true,
+    status: 'not_started',
+    instructions_file: '.agent/agents/reviewer_v2.md',
+    inputs: ['../writer/v2.md'],
+    outputs: ['audit_v2.md'],
+    conversation_id: newConvId
+  });
+  assert.equal(resetRes.success, true);
+  assert.equal(fs.existsSync(path.join(reviewerDir, 'audit_v1.md')), false);
+
+  const readAfter = statusRead(reviewerDir);
+  assert.equal(readAfter.status, 'not_started');
+  assert.equal(readAfter.instructions_file, '.agent/agents/reviewer_v2.md');
+  assert.deepEqual(readAfter.inputs, ['../writer/v2.md']);
+  assert.deepEqual(readAfter.outputs, ['audit_v2.md']);
+  assert.equal(readAfter.conversation_id, newConvId);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('statusInit (Issue #36) - Failure & Default Paths: refuses reset without weave.md, rejects non-boolean reset, and preserves default reset: false behavior', () => {
+  const tmp = createTempDir();
+  const nonAgentDir = path.join(tmp, 'important_docs');
+  fs.mkdirSync(nonAgentDir, { recursive: true });
+  const keepFile = path.join(nonAgentDir, 'keep.txt');
+  fs.writeFileSync(keepFile, 'do not delete', 'utf-8');
+
+  // Failure Path 1: directory without weave.md must NOT be deleted
+  assert.throws(() => statusInit(nonAgentDir, { reset: true }), {
+    name: 'Error',
+    message: /CRITICAL: Refusing to reset directory without existing weave\.md/
+  });
+  assert.equal(fs.existsSync(keepFile), true);
+  assert.equal(fs.readFileSync(keepFile, 'utf-8'), 'do not delete');
+
+  // Failure Path 2: non-existent directory
+  assert.throws(() => statusInit(path.join(tmp, 'does_not_exist'), { reset: true }), {
+    name: 'Error',
+    message: /CRITICAL: Refusing to reset directory without existing weave\.md/
+  });
+
+  // Failure Path 3: non-boolean reset
+  assert.throws(() => statusInit(nonAgentDir, { reset: 'true' }), {
+    name: 'TypeError',
+    message: /CRITICAL: reset must be a boolean/
+  });
+
+  // Failure Path 4: invalid override throws before deleting existing files
+  const agentDir = path.join(tmp, 'agent_valid');
+  statusInit(agentDir, 'agent', 'initialized', '.agent/agents/critic.md');
+  const existingDeliverable = path.join(agentDir, 'notes.md');
+  fs.writeFileSync(existingDeliverable, 'keep on error', 'utf-8');
+  assert.throws(() => statusInit(agentDir, { reset: true, inputs: 'not-an-array' }), {
+    name: 'TypeError',
+    message: /CRITICAL: inputs must be an array/
+  });
+  assert.equal(fs.existsSync(existingDeliverable), true);
+
+  // Default Path (reset: false / omitted): does NOT wipe existing files in dir
+  statusInit(agentDir, { reset: false });
+  assert.equal(fs.existsSync(existingDeliverable), true);
+  assert.equal(statusRead(agentDir).status, 'not_started');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

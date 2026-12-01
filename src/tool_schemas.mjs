@@ -42,6 +42,10 @@ export const TOOLS = [
         conversation_id: {
           type: 'string',
           description: 'Optional worker or stage subagent conversationId UUID to persist in weave.md frontmatter for surgical send_message resumes.'
+        },
+        reset: {
+          type: 'boolean',
+          description: 'When true, verifies <dir>/weave.md exists, preserves static config (type, instructions_file, inputs, outputs) unless explicitly overridden, recursively wipes <dir>, and recreates a clean weave.md with status "initialized" and no conversation_id (default: false).'
         }
       },
       required: ['dir']
@@ -174,7 +178,7 @@ export const TOOLS = [
  * @type {Readonly<Record<string, string>>}
  */
 export const COMPACT_TOOL_SIGNATURES = Object.freeze({
-  weave_init: '{"dir": string, "type"?: "agent"|"orchestrator", "status"?: string, "instructions_file"?: string, "inputs"?: string[], "outputs"?: string|string[], "conversation_id"?: string}',
+  weave_init: '{"dir": string, "type"?: "agent"|"orchestrator", "status"?: string, "instructions_file"?: string, "inputs"?: string[], "outputs"?: string|string[], "conversation_id"?: string, "reset"?: boolean}',
   weave_update: '{"dir": string, "status"?: string, "type"?: "agent"|"orchestrator", "progress"?: string, "outputs"?: string|string[], "conversation_id"?: string, "mirror_to"?: string}',
   weave_verify: '{"dir": string, "expected_role"?: string}',
   weave_read: '{"dir"?: string, "dirs"?: string[], "stage_dir"?: string, "expected_outputs"?: string|string[]|null, "expected_status"?: string, "mirror_to"?: string}',
@@ -242,6 +246,7 @@ export const STAGE_ORCHESTRATOR_TOOLS = Object.freeze([
  * @type { readonly string[] }
  */
 export const STAGE_ORCHESTRATOR_MCP_TOOLS = Object.freeze([
+  'weave_init',
   'weave_update',
   'weave_read',
   'weave_discover_agents'

@@ -43,6 +43,7 @@ function buildValidStageOrchestratorMarkdown(frontmatterOverrides = '', bodyOver
     [
       '# Stage Orchestrator',
       `Do NOT read ${NO_SCHEMA_READ_FRAGMENT} unless an unexpected schema error occurs.`,
+      `- weave_init: \`${COMPACT_TOOL_SIGNATURES.weave_init}\``,
       `- weave_discover_agents: \`${COMPACT_TOOL_SIGNATURES.weave_discover_agents}\``,
       `- weave_update: \`${COMPACT_TOOL_SIGNATURES.weave_update}\``,
       `- weave_read: \`${COMPACT_TOOL_SIGNATURES.weave_read}\``,
@@ -60,7 +61,7 @@ test('STAGE_ORCHESTRATOR constants - Happy Path: frozen minimal tool surface and
   assert.equal(Object.isFrozen(STAGE_ORCHESTRATOR_TOOLS), true);
   assert.equal(Object.isFrozen(STAGE_ORCHESTRATOR_MCP_TOOLS), true);
   assert.deepEqual(STAGE_ORCHESTRATOR_TOOLS, ['view_file', 'invoke_subagent', 'send_message']);
-  assert.deepEqual(STAGE_ORCHESTRATOR_MCP_TOOLS, ['weave_update', 'weave_read', 'weave_discover_agents']);
+  assert.deepEqual(STAGE_ORCHESTRATOR_MCP_TOOLS, ['weave_init', 'weave_update', 'weave_read', 'weave_discover_agents']);
 });
 
 test('verifyStageOrchestratorContract - Happy Path: validates minimal frontmatter, inline signatures, and Two-Phase protocol', () => {
@@ -70,7 +71,7 @@ test('verifyStageOrchestratorContract - Happy Path: validates minimal frontmatte
     verified: true,
     name: 'stage_orchestrator',
     tools: ['view_file', 'invoke_subagent', 'send_message'],
-    mcpTools: ['weave_update', 'weave_read', 'weave_discover_agents']
+    mcpTools: ['weave_init', 'weave_update', 'weave_read', 'weave_discover_agents']
   });
 });
 

@@ -171,6 +171,14 @@ test('R7 Provisioner & Stage Orchestrator Audit - Happy Path: provisioner sets i
   assert.match(pluginProvisioner, /^inheritMcp:\s*true$/m);
   verifyInlineToolSignatures(pluginProvisioner, ['weave_init']);
 
+  // Issue #37 guard: provisioner must strictly forbid expanding ${RUN_DIR} or ${PROJECT_DIR} in inputs/outputs
+  const inputsLine = pluginProvisioner.split(/\r?\n/).find((l) => l.includes('- `inputs`'));
+  const outputsLine = pluginProvisioner.split(/\r?\n/).find((l) => l.includes('- `outputs`'));
+  assert.ok(inputsLine, 'provisioner.md must document inputs formatting rule');
+  assert.ok(outputsLine, 'provisioner.md must document outputs formatting rule');
+  assert.match(inputsLine, /STRICTLY FORBIDDEN[\s\S]*\$\{RUN_DIR\}[\s\S]*\$\{PROJECT_DIR\}/);
+  assert.match(outputsLine, /STRICTLY FORBIDDEN[\s\S]*\$\{RUN_DIR\}[\s\S]*\$\{PROJECT_DIR\}/);
+
   // Stage orchestrator guard (R5): both plugin and local .agent copies must exist, match, and keep inheritCustomizations: true
   const stageOrchPath = path.join(REPO_ROOT, 'agents', 'stage_orchestrator.md');
   const localStageOrchPath = path.join(REPO_ROOT, '.agent', 'agents', 'stage_orchestrator.md');

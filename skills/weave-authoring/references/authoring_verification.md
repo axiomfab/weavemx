@@ -55,6 +55,7 @@ For each Stage (and each sequential step or parallel wave $t$ in `## Execution`)
    - For every `<placeholder>` in `* **Working Directory**:`, `* **Inputs**:`, or `* **Outputs**:` (e.g. `<AA>`, `<SS>`), verify that the value can be extracted from an existing upstream stage output referenced in `## Agents` (such as `01_setup.md`, `02_concept.md`, or `05_audio_manifest.md`).
 4. **Check 4 — Output Promotion & Registration ($\mathcal{F}_t$)**:
    - **No Manual Orchestrator File Copying**: Flag (`- [ ] ⚠️`) any `Orchestrator Operations` step that manually copies, promotes, or stages files between agent directories and `${RUN_DIR}/`. All promotions must be declared declaratively as `<local>: <target>` bindings under `* **Outputs**:` in `## Agents` (promoted automatically by `weave_update`).
+   - **No Misused Output Wildcards**: Flag (`- [ ] ⚠️`) any `*` wildcard in `* **Outputs**:` (or `# Role Specifics` `* **Output Target**`) used as a shorthand for fixed, statically known output files (e.g. `*.md` covering `setup.md` and `host.md`). Output wildcards are valid **exclusively** for genuinely dynamic collections whose exact filenames or count are unknown until runtime; every fixed known file must be listed explicitly so `weave_update` verifies each required deliverable individually.
    - **Advance $\mathcal{F}_t$**: Upon agent completion at step $t$, register `<agentDir>/<local>` and any mapped `<target>` path from `* **Outputs**:` into $\mathcal{F}_t$.
 
 ---

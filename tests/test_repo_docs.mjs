@@ -229,3 +229,20 @@ test('Install Guides & Release Workflow (#26) - release.yml builds and attaches 
   assert.match(content, /npm run build:vsix/);
   assert.match(content, /gh release upload[\s\S]*extensions\/vscode-viewer\/weavemx-viewer\.vsix/);
 });
+
+test('Weave Authoring Docs (#38) - clarify that output wildcards are restricted to dynamic collections and never misused for fixed known files', () => {
+  const refsDir = path.join(REPO_ROOT, 'skills', 'weave-authoring', 'references');
+
+  const orchGuide = fs.readFileSync(path.join(refsDir, 'authoring_orchestrator.md'), 'utf8');
+  assert.match(orchGuide, /Strict Wildcard Discipline/i);
+  assert.match(orchGuide, /NEVER.*fixed.*known/i);
+  assert.match(orchGuide, /at least one/i);
+
+  const agentGuide = fs.readFileSync(path.join(refsDir, 'authoring_agent.md'), 'utf8');
+  assert.match(agentGuide, /Output Target/);
+  assert.match(agentGuide, /never.*fixed known files/i);
+
+  const verifyGuide = fs.readFileSync(path.join(refsDir, 'authoring_verification.md'), 'utf8');
+  assert.match(verifyGuide, /No Misused Output Wildcards/i);
+  assert.match(verifyGuide, /fixed.*known.*files/i);
+});

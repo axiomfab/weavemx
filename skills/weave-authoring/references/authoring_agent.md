@@ -34,7 +34,7 @@ tools:
 ## 🪜 2. Role Specifics, Inputs, Tasks & Lifecycle Structure
 
 1. **`# Role Specifics`**:
-   - Always declare `* **Output Target**: Save your finalized <type> to <filename_or_list>.` (supports a single filename, a list of files such as `article.md` and `illustration.png`, or wildcard patterns like `segment_*.md`).
+   - Always declare `* **Output Target**: Save your finalized <type> to <filename_or_list>.` (supports a single filename, an explicit list of fixed known files such as `article.md` and `illustration.png`, or a wildcard pattern like `segment_*.md` **strictly** for genuinely dynamic collections whose exact filenames or count are determined at runtime—**never** use wildcards such as `*.md` or `*` as a shorthand for fixed known files).
    - **Flexible Input References**: Agents do not require a rigid `# Inputs` section. They refer to inputs directly by filename (e.g. `draft.md`, mapped from `- draft.md: 01_draft.md` in the orchestrator) or relative path (`weave-agent`'s `weave_verify` returns the resolved absolute paths for all declared `inputs` on Turn 1). Avoid inventing redundant descriptive titles.
    - Never mention `weave.md`, `weave_verify`, or "staged copies" in `# Role Specifics`.
 2. **Multi-Task Agents (`# Tasks` & `# Lifecycle`)**:

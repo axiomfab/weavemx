@@ -224,13 +224,13 @@ export function buildContentTypesXml() {
   return [
     '<?xml version="1.0" encoding="utf-8"?>',
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
-    '  <Default Extension=".vsixmanifest" ContentType="text/xml" />',
-    '  <Default Extension=".json" ContentType="application/json" />',
-    '  <Default Extension=".js" ContentType="application/javascript" />',
-    '  <Default Extension=".mjs" ContentType="application/javascript" />',
-    '  <Default Extension=".css" ContentType="text/css" />',
-    '  <Default Extension=".html" ContentType="text/html" />',
-    '  <Default Extension=".md" ContentType="text/markdown" />',
+    '  <Default Extension="vsixmanifest" ContentType="text/xml" />',
+    '  <Default Extension="json" ContentType="application/json" />',
+    '  <Default Extension="js" ContentType="application/javascript" />',
+    '  <Default Extension="mjs" ContentType="application/javascript" />',
+    '  <Default Extension="css" ContentType="text/css" />',
+    '  <Default Extension="html" ContentType="text/html" />',
+    '  <Default Extension="md" ContentType="text/markdown" />',
     '  <Override PartName="/extension/LICENSE" ContentType="text/plain" />',
     '</Types>',
     ''
@@ -253,6 +253,11 @@ export function buildVsixManifestXml(pkg) {
   const description = escapeXml(pkg.description || '');
   const engine = escapeXml(pkg.engines?.vscode || '^1.85.0');
   const categories = escapeXml(Array.isArray(pkg.categories) ? pkg.categories.join(',') : 'Other');
+  const extensionKind = escapeXml(
+    Array.isArray(pkg.extensionKind) && pkg.extensionKind.length > 0
+      ? pkg.extensionKind.join(',')
+      : 'workspace'
+  );
   const repoUrl = escapeXml(
     typeof pkg.repository === 'string' ? pkg.repository : (pkg.repository?.url || 'https://github.com/axiomfab/weavemx.git')
   );
@@ -271,7 +276,7 @@ export function buildVsixManifestXml(pkg) {
     `      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="${engine}" />`,
     '      <Property Id="Microsoft.VisualStudio.Code.ExtensionDependencies" Value="" />',
     '      <Property Id="Microsoft.VisualStudio.Code.ExtensionPack" Value="" />',
-    '      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="ui,workspace" />',
+    `      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="${extensionKind}" />`,
     `      <Property Id="Microsoft.VisualStudio.Services.Links.Source" Value="${repoUrl}" />`,
     `      <Property Id="Microsoft.VisualStudio.Services.Links.GitHub" Value="${repoUrl}" />`,
     '    </Properties>',

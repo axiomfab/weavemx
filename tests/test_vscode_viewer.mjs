@@ -7,6 +7,8 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
+  buildContentTypesXml,
+  buildVsixManifestXml,
   buildVsixPackage,
   createZipArchive,
   readZipEntries,
@@ -223,6 +225,11 @@ test('Extension Manifest & Orchestrator Skills (#23) - registers **/weave.md cus
   assert.equal(extPkg.publisher, 'axiomfab');
   assert.equal(extPkg.version, rootPkg.version);
   assert.deepEqual(extPkg.activationEvents, ['onCustomEditor:weavemx.viewer']);
+  assert.deepEqual(extPkg.extensionKind, ['workspace']);
+  assert.deepEqual(extPkg.capabilities, {
+    untrustedWorkspaces: { supported: false },
+    virtualWorkspaces: { supported: false }
+  });
 
   const customEditors = extPkg.contributes?.customEditors || [];
   assert.equal(customEditors.length, 1);
@@ -699,9 +706,22 @@ test('VSIX Packager (#23) - builds standalone weavemx-viewer.vsix and runs self-
     assert.equal(entries.has('extension/sidecars/panel/trackers/concept_tracker.js'), false);
     assert.equal(entries.has('extension/sidecars/panel/trackers/generic_tracker.js'), false);
 
+    const contentTypesXml = entries.get('[Content_Types].xml').toString('utf8');
+    assert.doesNotMatch(contentTypesXml, /Extension="\./);
+    const defaultExts = [...contentTypesXml.matchAll(/<Default\s+Extension="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(defaultExts, ['vsixmanifest', 'json', 'js', 'mjs', 'css', 'html', 'md']);
+    for (const ext of defaultExts) {
+      assert.equal(ext.startsWith('.'), false, `Default Extension="${ext}" must not have a leading period`);
+    }
+
     const manifestXml = entries.get('extension.vsixmanifest').toString('utf8');
     assert.match(manifestXml, /Id="weavemx-viewer"/);
     assert.match(manifestXml, /Publisher="axiomfab"/);
+    assert.match(
+      manifestXml,
+      /<Property Id="Microsoft\.VisualStudio\.Code\.ExtensionKind" Value="workspace" \/>/
+    );
+    assert.doesNotMatch(manifestXml, /Value="ui,workspace"/);
 
     // Extract extension/ into an isolated temp folder outside the repo to prove zero external repo coupling
     for (const [entryName, data] of entries.entries()) {
@@ -756,4 +776,44 @@ test('VSIX Packager (#23) - builds standalone weavemx-viewer.vsix and runs self-
   } finally {
     fs.rmSync(tmpOutDir, { recursive: true, force: true });
   }
+});
+
+test('VSIX Remote ExtensionKind & OPC Content_Types (#68) - enforces workspace host execution and ECMA-376 ST_Extension attributes', () => {
+  const extPkg = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'package.json'), 'utf8'));
+  assert.deepEqual(extPkg.extensionKind, ['workspace']);
+  assert.deepEqual(extPkg.capabilities, {
+    untrustedWorkspaces: { supported: false },
+    virtualWorkspaces: { supported: false }
+  });
+
+  const contentTypesXml = buildContentTypesXml();
+  assert.doesNotMatch(contentTypesXml, /Extension="\./);
+  const defaultAttrs = [...contentTypesXml.matchAll(/<Default\s+Extension="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(defaultAttrs, ['vsixmanifest', 'json', 'js', 'mjs', 'css', 'html', 'md']);
+  for (const attr of defaultAttrs) {
+    assert.match(attr, /^[A-Za-z0-9]+$/, `ST_Extension "${attr}" must not start with a period`);
+  }
+  assert.match(contentTypesXml, /<Override PartName="\/extension\/LICENSE" ContentType="text\/plain" \/>/);
+
+  const manifestFromPkg = buildVsixManifestXml(extPkg);
+  assert.match(
+    manifestFromPkg,
+    /<Property Id="Microsoft\.VisualStudio\.Code\.ExtensionKind" Value="workspace" \/>/
+  );
+  assert.doesNotMatch(manifestFromPkg, /Value="ui,workspace"/);
+
+  // Fallback and multi-kind derivation in buildVsixManifestXml
+  assert.match(
+    buildVsixManifestXml({ name: 'test-ext' }),
+    /<Property Id="Microsoft\.VisualStudio\.Code\.ExtensionKind" Value="workspace" \/>/
+  );
+  assert.match(
+    buildVsixManifestXml({ name: 'test-ext', extensionKind: [] }),
+    /<Property Id="Microsoft\.VisualStudio\.Code\.ExtensionKind" Value="workspace" \/>/
+  );
+  assert.match(
+    buildVsixManifestXml({ name: 'test-ext', extensionKind: ['ui', 'workspace'] }),
+    /<Property Id="Microsoft\.VisualStudio\.Code\.ExtensionKind" Value="ui,workspace" \/>/
+  );
+  assert.throws(() => buildVsixManifestXml(null), /CRITICAL: buildVsixManifestXml requires a package\.json object/);
 });

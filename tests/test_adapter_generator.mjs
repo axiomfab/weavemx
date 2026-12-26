@@ -324,3 +324,210 @@ test('Guard & Failure Paths (#24) - Schema validation, unresolved tokens, agy le
     fs.rmSync(tmpRepo, { recursive: true, force: true });
   }
 });
+
+test('YAML 1.2 Protocol Frontmatter Quoting (#64) - .cursor/rules/*.mdc and rule outputs quote single-line descriptions containing ": "', () => {
+  const [cursorConfig] = loadHarnessConfigs(HARNESSES_DIR, 'cursor');
+  const cursorRendered = renderHarnessFiles(cursorConfig, { templatesDir: TEMPLATES_DIR, eol: '\n' });
+  const cursorProtocols = cursorRendered.filter((f) => f.kind === 'protocol');
+  assert.equal(cursorProtocols.length, 5);
+
+  for (const file of cursorProtocols) {
+    assert.match(
+      file.content,
+      /^---\ndescription: ".*"\nalwaysApply: false\n---/,
+      `Expected ${file.relativePath} to emit JSON-quoted YAML 1.2 description`
+    );
+    const { frontmatter } = parseAdapterFrontmatter(file.content);
+    assert.equal(typeof frontmatter.description, 'string');
+    assert.ok(frontmatter.description.length > 10);
+  }
+
+  const cursorAuthoring = cursorProtocols.find((f) => f.relativePath === '.cursor/rules/weave-authoring.mdc');
+  assert.ok(cursorAuthoring);
+  const { frontmatter: authoringFm } = parseAdapterFrontmatter(cursorAuthoring.content);
+  assert.match(authoringFm.description, /^Authoring guide for WeaveMX: designing decoupled multi-agent pipelines/);
+
+  // 'rule' format (e.g. Windsurf) must also emit quoted description
+  const windsurfRuleConfig = {
+    id: 'windsurf',
+    displayName: 'Windsurf Cascade',
+    targets: {
+      protocolsDir: '.windsurf/rules',
+      protocolFormat: 'rule',
+      agentsDir: '.windsurf/agents'
+    },
+    models: { fast: 'fast', inherit: 'inherit' },
+    tools: {
+      read: 'read_file',
+      write: 'write_to_file',
+      shell: 'run_command',
+      subagent: 'spawn_subagent',
+      resume: null
+    },
+    mcp: { style: 'direct', serverName: 'weavemx_weave' },
+    revision: { mode: 'stateless' }
+  };
+  const windsurfRendered = renderHarnessFiles(windsurfRuleConfig, { templatesDir: TEMPLATES_DIR, eol: '\n' });
+  const windsurfAuthoring = windsurfRendered.find((f) => f.relativePath === '.windsurf/rules/weave-authoring.md');
+  assert.ok(windsurfAuthoring);
+  assert.match(windsurfAuthoring.content, /^---\ntrigger: model_decision\ndescription: "Authoring guide for WeaveMX: /);
+  const { frontmatter: windsurfFm } = parseAdapterFrontmatter(windsurfAuthoring.content);
+  assert.match(windsurfFm.description, /^Authoring guide for WeaveMX: designing decoupled multi-agent pipelines/);
+});
+
+test('parseAdapterFrontmatter Hardening (#64) - Happy Paths: inline # comments, list comments/blank lines, [] vs bare key:, escaped quotes, and | block scalars', () => {
+  const doc = [
+    '---',
+    '# Top-level comment',
+    'name: stage1_writer # trailing comment on plain scalar',
+    'model: flash # NEVER use flash_lite',
+    'subagent: true # boolean comment',
+    'alwaysApply: false # false comment',
+    'nullableA: null # explicit null',
+    'nullableB: ~ # tilde null',
+    'bareEmptyKey:',
+    'bareCommentedKey: # comment right after colon with zero list items',
+    'emptyArray: [] # empty inline sequence',
+    'quotedArrayLiteral: "[]"',
+    'quotedBoolLiteral: "true"',
+    'singleQuotedBoolLiteral: \'false\'',
+    'doubleQuoted: "Authoring guide for \\"WeaveMX\\": #1\\nLine 2" # comment after double-quoted scalar',
+    'singleQuoted: \'It\'\'s WeaveMX\'\'s rule: #1\' # comment after single-quoted scalar',
+    'emptySingleQuoted: \'\'',
+    'emptyDoubleQuoted: ""',
+    'safeColonToken: weavemx:provisioner # colon not followed by space is valid YAML 1.2',
+    'urlWithFragment: https://example.com/docs#section # trailing comment after URL fragment',
+    'tools: # list header comment',
+    '  # Primary read tool',
+    '  - view_file',
+    '',
+    '  # Built-in tool with colon inside inline comment',
+    '  - <builtin_tool> # Built-in tools ONLY: view_file, write_to_file, search_web, run_command',
+    '  - "quoted: tool" # comment after quoted list item',
+    '  - \'single\'\'quoted: tool\'',
+    '  # Trailing list comment before next key',
+    '',
+    'literalPipe: |',
+    '  # Markdown Heading Inside Block',
+    '',
+    '  First paragraph: with unquoted colon.',
+    '    - indented bullet 1',
+    '    - indented bullet 2',
+    '',
+    '  Second paragraph.',
+    '',
+    'literalStrip: |-',
+    '    Indented line 1',
+    '  Base line 2',
+    '',
+    '  Base line 3',
+    'foldedBlock: >-',
+    '  Folded line one:',
+    '  folded line two.',
+    '---',
+    '# Body Heading',
+    'Body text.'
+  ].join('\n');
+
+  const { frontmatter, body } = parseAdapterFrontmatter(doc);
+  assert.equal(frontmatter.name, 'stage1_writer');
+  assert.equal(frontmatter.model, 'flash');
+  assert.equal(frontmatter.subagent, true);
+  assert.equal(frontmatter.alwaysApply, false);
+  assert.equal(frontmatter.nullableA, null);
+  assert.equal(frontmatter.nullableB, null);
+  assert.equal(frontmatter.bareEmptyKey, null);
+  assert.equal(frontmatter.bareCommentedKey, null);
+  assert.deepEqual(frontmatter.emptyArray, []);
+  assert.equal(frontmatter.quotedArrayLiteral, '[]');
+  assert.equal(frontmatter.quotedBoolLiteral, 'true');
+  assert.equal(frontmatter.singleQuotedBoolLiteral, 'false');
+  assert.equal(frontmatter.doubleQuoted, 'Authoring guide for "WeaveMX": #1\nLine 2');
+  assert.equal(frontmatter.singleQuoted, "It's WeaveMX's rule: #1");
+  assert.equal(frontmatter.emptySingleQuoted, '');
+  assert.equal(frontmatter.emptyDoubleQuoted, '');
+  assert.equal(frontmatter.safeColonToken, 'weavemx:provisioner');
+  assert.equal(frontmatter.urlWithFragment, 'https://example.com/docs#section');
+  assert.deepEqual(frontmatter.tools, [
+    'view_file',
+    '<builtin_tool>',
+    'quoted: tool',
+    "single'quoted: tool"
+  ]);
+  assert.equal(
+    frontmatter.literalPipe,
+    [
+      '# Markdown Heading Inside Block',
+      '',
+      'First paragraph: with unquoted colon.',
+      '  - indented bullet 1',
+      '  - indented bullet 2',
+      '',
+      'Second paragraph.'
+    ].join('\n')
+  );
+  assert.equal(
+    frontmatter.literalStrip,
+    ['  Indented line 1', 'Base line 2', '', 'Base line 3'].join('\n')
+  );
+  assert.equal(frontmatter.foldedBlock, 'Folded line one: folded line two.');
+  assert.equal(body, '# Body Heading\nBody text.');
+});
+
+test('parseAdapterFrontmatter Security & YAML 1.2 Guards (#64) - Rejects __proto__/constructor/prototype keys, unquoted ": ", and malformed quotes', () => {
+  // Forbidden prototype keys across scalar, list, block scalar, and quoted key forms
+  const protoPayloads = [
+    '---\n__proto__: polluted\n---\nBody\n',
+    '---\n__proto__:\n  - polluted\n---\nBody\n',
+    '---\n__proto__: >-\n  polluted\n---\nBody\n',
+    '---\nconstructor: polluted\n---\nBody\n',
+    '---\nprototype: polluted\n---\nBody\n',
+    '---\n"__proto__": polluted\n---\nBody\n',
+    "---\n'__proto__': polluted\n---\nBody\n"
+  ];
+  for (const payload of protoPayloads) {
+    assert.throws(
+      () => parseAdapterFrontmatter(payload),
+      /CRITICAL: Forbidden prototype key/,
+      `Expected prototype key guard to reject payload:\n${payload}`
+    );
+  }
+  assert.equal(({}).polluted, undefined);
+  assert.equal(Object.getPrototypeOf({}), Object.prototype);
+
+  // Unquoted ': ' or trailing ':' in plain scalars and list items
+  assert.throws(
+    () =>
+      parseAdapterFrontmatter(
+        '---\ndescription: Authoring guide for WeaveMX: designing decoupled pipelines\n---\nBody\n'
+      ),
+    /CRITICAL: Unquoted ': ' is invalid in YAML 1.2 plain scalar/
+  );
+  assert.throws(
+    () => parseAdapterFrontmatter('---\ndescription: Trailing colon:\n---\nBody\n'),
+    /CRITICAL: Unquoted ': ' is invalid in YAML 1.2 plain scalar/
+  );
+  assert.throws(
+    () => parseAdapterFrontmatter('---\ntools:\n  - nested: mapping\n---\nBody\n'),
+    /CRITICAL: Unquoted ': ' is invalid in YAML 1.2 plain scalar/
+  );
+
+  // Invalid double/single quoted escapes or unterminated quotes
+  assert.throws(
+    () => parseAdapterFrontmatter('---\ndescription: "bad \\q escape"\n---\nBody\n'),
+    /CRITICAL: Invalid double-quoted YAML scalar/
+  );
+  assert.throws(
+    () => parseAdapterFrontmatter('---\ndescription: "unterminated\n---\nBody\n'),
+    /CRITICAL: Unterminated double-quoted YAML scalar/
+  );
+  assert.throws(
+    () => parseAdapterFrontmatter("---\ndescription: 'unterminated\n---\nBody\n"),
+    /CRITICAL: Unterminated single-quoted YAML scalar/
+  );
+  assert.throws(
+    () => parseAdapterFrontmatter('---\ndescription: "quoted" trailing_junk\n---\nBody\n'),
+    /CRITICAL: Invalid trailing characters after double-quoted YAML scalar/
+  );
+});
+

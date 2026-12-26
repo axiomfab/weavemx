@@ -14,6 +14,71 @@ function assertNonEmptyString(value, label) {
   if (typeof value !== 'string' || !value.trim()) {
     throw new TypeError(`CRITICAL: '${label}' must be a non-empty string.`);
   }
+  return value.trim();
+}
+
+function isPathInsideDir(parentRealDir, candidateRealPath) {
+  const rel = path.relative(parentRealDir, candidateRealPath);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function assertContainedInProject(candidatePath, absTargetDir, realTargetDir) {
+  let lstat;
+  try {
+    lstat = fs.lstatSync(candidatePath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return null;
+    }
+    throw err;
+  }
+
+  if (lstat.isSymbolicLink()) {
+    let resolvedTarget;
+    if (fs.existsSync(candidatePath)) {
+      resolvedTarget = fs.realpathSync(candidatePath);
+    } else {
+      const parentDir = path.dirname(candidatePath);
+      const realParent = fs.existsSync(parentDir) ? fs.realpathSync(parentDir) : realTargetDir;
+      resolvedTarget = path.resolve(realParent, fs.readlinkSync(candidatePath));
+    }
+    if (!isPathInsideDir(realTargetDir, resolvedTarget)) {
+      throw new Error(
+        `CRITICAL: Symlink '${candidatePath}' escapes target project directory '${absTargetDir}'.`
+      );
+    }
+  } else if (fs.existsSync(candidatePath)) {
+    const realCandidate = fs.realpathSync(candidatePath);
+    if (!isPathInsideDir(realTargetDir, realCandidate)) {
+      throw new Error(
+        `CRITICAL: Path '${candidatePath}' escapes target project directory '${absTargetDir}'.`
+      );
+    }
+  }
+
+  return lstat;
+}
+
+function writeFileAtomicSync(targetPath, content) {
+  const parentDir = path.dirname(targetPath);
+  fs.mkdirSync(parentDir, { recursive: true });
+  const tmpPath = path.join(
+    parentDir,
+    `.${path.basename(targetPath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 10)}.tmp`
+  );
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // Preserve original write/rename failure
+    }
+    throw err;
+  }
 }
 
 /**
@@ -22,8 +87,8 @@ function assertNonEmptyString(value, label) {
  * @returns {string}
  */
 export function normalizePosixPath(targetPath) {
-  assertNonEmptyString(targetPath, 'targetPath');
-  return path.resolve(targetPath).replace(/\\/g, '/');
+  const trimmed = assertNonEmptyString(targetPath, 'targetPath');
+  return path.resolve(trimmed).replace(/\\/g, '/');
 }
 
 /**
@@ -32,10 +97,10 @@ export function normalizePosixPath(targetPath) {
  * @returns {{ command: string, args: string[] }}
  */
 export function buildCursorMcpServerEntry(serverScriptPath) {
-  assertNonEmptyString(serverScriptPath, 'serverScriptPath');
+  const trimmed = assertNonEmptyString(serverScriptPath, 'serverScriptPath');
   return {
     command: 'node',
-    args: [normalizePosixPath(serverScriptPath)]
+    args: [normalizePosixPath(trimmed)]
   };
 }
 
@@ -48,7 +113,7 @@ export function buildCursorMcpServerEntry(serverScriptPath) {
  * @returns {Record<string, any>}
  */
 export function mergeCursorMcpConfig(existingConfig, serverScriptPath) {
-  assertNonEmptyString(serverScriptPath, 'serverScriptPath');
+  const trimmedServerPath = assertNonEmptyString(serverScriptPath, 'serverScriptPath');
 
   let base = {};
   if (existingConfig !== undefined && existingConfig !== null) {
@@ -66,7 +131,7 @@ export function mergeCursorMcpConfig(existingConfig, serverScriptPath) {
     ...base,
     mcpServers: {
       ...existingServers,
-      [CURSOR_MCP_SERVER_NAME]: buildCursorMcpServerEntry(serverScriptPath)
+      [CURSOR_MCP_SERVER_NAME]: buildCursorMcpServerEntry(trimmedServerPath)
     }
   };
 }
@@ -80,7 +145,7 @@ export function mergeCursorMcpConfig(existingConfig, serverScriptPath) {
  *   targetDir: string,
  *   serverScriptPath?: string,
  *   dryRun?: boolean
- * }} options
+ * }} [options={}]
  * @returns {{
  *   harnessId: 'cursor',
  *   targetDir: string,
@@ -91,12 +156,15 @@ export function mergeCursorMcpConfig(existingConfig, serverScriptPath) {
  *   mcpServer: { command: string, args: string[] }
  * }}
  */
-export function installCursorAdapter({ repoRoot, targetDir, serverScriptPath, dryRun = false }) {
-  assertNonEmptyString(repoRoot, 'repoRoot');
-  assertNonEmptyString(targetDir, 'targetDir');
+export function installCursorAdapter(options = {}) {
+  assertPlainObject(options, 'options');
+  const { repoRoot, targetDir, serverScriptPath, dryRun = false } = options;
 
-  const absRepoRoot = path.resolve(repoRoot);
-  const absTargetDir = path.resolve(targetDir);
+  const trimmedRepoRoot = assertNonEmptyString(repoRoot, 'repoRoot');
+  const trimmedTargetDir = assertNonEmptyString(targetDir, 'targetDir');
+
+  const absRepoRoot = path.resolve(trimmedRepoRoot);
+  const absTargetDir = path.resolve(trimmedTargetDir);
 
   if (!fs.existsSync(absTargetDir)) {
     throw new Error(`CRITICAL: Target project directory does not exist: '${absTargetDir}'.`);
@@ -105,30 +173,40 @@ export function installCursorAdapter({ repoRoot, targetDir, serverScriptPath, dr
     throw new Error(`CRITICAL: Target path is not a directory: '${absTargetDir}'.`);
   }
 
-  const absServerScript = path.resolve(
-    serverScriptPath || path.join(absRepoRoot, 'src', 'mcp_server.mjs')
-  );
+  const trimmedServerScript =
+    serverScriptPath !== undefined && serverScriptPath !== null
+      ? assertNonEmptyString(serverScriptPath, 'serverScriptPath')
+      : path.join(absRepoRoot, 'src', 'mcp_server.mjs');
+  const absServerScript = path.resolve(trimmedServerScript);
+
   if (!fs.existsSync(absServerScript)) {
     throw new Error(`CRITICAL: MCP server script does not exist: '${absServerScript}'.`);
   }
+  if (!fs.statSync(absServerScript).isFile()) {
+    throw new Error(`CRITICAL: MCP server script path is not a file: '${absServerScript}'.`);
+  }
 
-  const buildResult = buildAdapters({
-    repoRoot: absRepoRoot,
-    harnessId: 'cursor',
-    outDir: absTargetDir,
-    checkOnly: Boolean(dryRun),
-    eol: '\n'
-  });
-  const cursorHarness = buildResult.harnesses[0];
+  const realTargetDir = fs.realpathSync(absTargetDir);
+  const cursorDir = path.join(absTargetDir, '.cursor');
+  const mcpJsonPath = path.join(cursorDir, 'mcp.json');
 
-  const mcpJsonPath = path.join(absTargetDir, '.cursor', 'mcp.json');
+  const cursorLstat = assertContainedInProject(cursorDir, absTargetDir, realTargetDir);
+  if (cursorLstat && fs.existsSync(cursorDir) && !fs.statSync(cursorDir).isDirectory()) {
+    throw new Error(`CRITICAL: Existing '${cursorDir}' is not a directory.`);
+  }
+
+  const mcpLstat = assertContainedInProject(mcpJsonPath, absTargetDir, realTargetDir);
   let existingRaw = null;
   let existingObj = null;
 
-  if (fs.existsSync(mcpJsonPath)) {
+  if (mcpLstat && fs.existsSync(mcpJsonPath)) {
+    if (!fs.statSync(mcpJsonPath).isFile()) {
+      throw new Error(`CRITICAL: Existing '${mcpJsonPath}' is not a file.`);
+    }
     existingRaw = fs.readFileSync(mcpJsonPath, 'utf8');
+    const strippedRaw = existingRaw.replace(/^\uFEFF/, '');
     try {
-      existingObj = JSON.parse(existingRaw);
+      existingObj = JSON.parse(strippedRaw);
     } catch (err) {
       throw new Error(
         `CRITICAL: Existing '${mcpJsonPath}' contains invalid JSON: ${err instanceof Error ? err.message : String(err)}`
@@ -148,9 +226,17 @@ export function installCursorAdapter({ repoRoot, targetDir, serverScriptPath, dr
     mcpStatus = 'updated';
   }
 
+  const buildResult = buildAdapters({
+    repoRoot: absRepoRoot,
+    harnessId: 'cursor',
+    outDir: absTargetDir,
+    checkOnly: Boolean(dryRun),
+    eol: '\n'
+  });
+  const cursorHarness = buildResult.harnesses[0];
+
   if (!dryRun && mcpStatus !== 'unchanged') {
-    fs.mkdirSync(path.dirname(mcpJsonPath), { recursive: true });
-    fs.writeFileSync(mcpJsonPath, nextRaw, 'utf8');
+    writeFileAtomicSync(mcpJsonPath, nextRaw);
   }
 
   return {

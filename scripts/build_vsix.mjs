@@ -60,11 +60,17 @@ export function createZipArchive(entries) {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new TypeError('CRITICAL: createZipArchive requires a non-empty array of entries');
   }
+  if (entries.length > 0xffff) {
+    throw new RangeError(
+      `CRITICAL: ZIP archive entry count (${entries.length}) exceeds non-ZIP64 limit (65535)`
+    );
+  }
 
   const seenPaths = new Set();
   const localParts = [];
   const centralParts = [];
   let offset = 0;
+  let centralSize = 0;
 
   // Deterministic MS-DOS timestamp: 2026-01-01 00:00:00
   const dosTime = 0x0000;
@@ -74,8 +80,23 @@ export function createZipArchive(entries) {
     if (!item || typeof item.path !== 'string' || !item.path.trim()) {
       throw new TypeError('CRITICAL: Each ZIP entry must define a non-empty string path');
     }
-    const normPath = item.path.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!normPath || normPath.split('/').includes('..')) {
+    if (
+      item.path.includes('\0') ||
+      item.path.includes(':') ||
+      item.path.startsWith('/') ||
+      item.path.endsWith('/') ||
+      item.path.startsWith('\\') ||
+      item.path.endsWith('\\')
+    ) {
+      throw new Error(`CRITICAL: Invalid ZIP entry path '${item.path}'`);
+    }
+    const normPath = item.path.replace(/\\/g, '/');
+    const segments = normPath.split('/');
+    if (
+      !normPath ||
+      normPath.includes('//') ||
+      segments.some((seg) => !seg || seg === '.' || seg === '..')
+    ) {
       throw new Error(`CRITICAL: Invalid ZIP entry path '${item.path}'`);
     }
     if (seenPaths.has(normPath)) {
@@ -89,11 +110,33 @@ export function createZipArchive(entries) {
     if (!rawBuf) {
       throw new TypeError(`CRITICAL: Entry '${normPath}' data must be a Buffer or string`);
     }
+    if (rawBuf.length > 0xffffffff) {
+      throw new RangeError(
+        `CRITICAL: Entry '${normPath}' uncompressed size (${rawBuf.length}) exceeds non-ZIP64 32-bit limit`
+      );
+    }
 
     const nameBuf = Buffer.from(normPath, 'utf8');
+    if (nameBuf.length > 0xffff) {
+      throw new RangeError(
+        `CRITICAL: ZIP entry path '${normPath}' exceeds non-ZIP64 65535-byte filename limit`
+      );
+    }
+
     const crc = crc32(rawBuf);
     const useDeflate = rawBuf.length > 0;
     const compBuf = useDeflate ? zlib.deflateRawSync(rawBuf, { level: 9 }) : rawBuf;
+    if (compBuf.length > 0xffffffff) {
+      throw new RangeError(
+        `CRITICAL: Entry '${normPath}' compressed size (${compBuf.length}) exceeds non-ZIP64 32-bit limit`
+      );
+    }
+    if (offset > 0xffffffff) {
+      throw new RangeError(
+        `CRITICAL: ZIP local header offset (${offset}) exceeds non-ZIP64 32-bit limit`
+      );
+    }
+
     const method = useDeflate ? 8 : 0;
     const versionNeeded = useDeflate ? 20 : 10;
     const flags = 0x0800; // UTF-8 filenames
@@ -133,6 +176,11 @@ export function createZipArchive(entries) {
     localParts.push(localHeader, nameBuf, compBuf);
     centralParts.push(centralHeader, nameBuf);
     offset += localHeader.length + nameBuf.length + compBuf.length;
+    centralSize += centralHeader.length + nameBuf.length;
+  }
+
+  if (offset > 0xffffffff || centralSize > 0xffffffff) {
+    throw new RangeError('CRITICAL: ZIP archive size exceeds non-ZIP64 32-bit limit');
   }
 
   const centralBuf = Buffer.concat(centralParts);
@@ -159,22 +207,48 @@ export function readZipEntries(zipBuf) {
     throw new TypeError('CRITICAL: readZipEntries requires a valid ZIP Buffer');
   }
   let eocdOffset = -1;
+  let sawMismatchedEocd = false;
   for (let i = zipBuf.length - 22; i >= Math.max(0, zipBuf.length - 65557); i--) {
     if (zipBuf.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
+      const commentLen = zipBuf.readUInt16LE(i + 20);
+      if (i + 22 + commentLen === zipBuf.length) {
+        eocdOffset = i;
+        break;
+      }
+      sawMismatchedEocd = true;
     }
   }
   if (eocdOffset === -1) {
+    if (sawMismatchedEocd) {
+      throw new Error(
+        'CRITICAL: Corrupt ZIP End of Central Directory comment length or trailing bytes'
+      );
+    }
     throw new Error('CRITICAL: ZIP End of Central Directory signature not found');
   }
 
+  const diskNum = zipBuf.readUInt16LE(eocdOffset + 4);
+  const cdDisk = zipBuf.readUInt16LE(eocdOffset + 6);
+  const diskEntryCount = zipBuf.readUInt16LE(eocdOffset + 8);
   const entryCount = zipBuf.readUInt16LE(eocdOffset + 10);
+  const cdSize = zipBuf.readUInt32LE(eocdOffset + 12);
   const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+
+  if (diskNum !== 0 || cdDisk !== 0 || diskEntryCount !== entryCount) {
+    throw new Error('CRITICAL: Multi-disk ZIP archives are not supported');
+  }
+  const cdEnd = cdOffset + cdSize;
+  if (cdOffset > eocdOffset || cdEnd > eocdOffset) {
+    throw new Error('CRITICAL: Corrupt Central Directory bounds in EOCD');
+  }
+
   const result = new Map();
 
   let ptr = cdOffset;
   for (let idx = 0; idx < entryCount; idx++) {
+    if (ptr < cdOffset || ptr + 46 > cdEnd || ptr + 46 > eocdOffset) {
+      throw new Error('CRITICAL: Truncated Central Directory header');
+    }
     if (zipBuf.readUInt32LE(ptr) !== 0x02014b50) {
       throw new Error('CRITICAL: Corrupt Central Directory header signature');
     }
@@ -184,19 +258,44 @@ export function readZipEntries(zipBuf) {
     const uncompSize = zipBuf.readUInt32LE(ptr + 24);
     const nameLen = zipBuf.readUInt16LE(ptr + 28);
     const extraLen = zipBuf.readUInt16LE(ptr + 30);
-    const commentLen = zipBuf.readUInt16LE(ptr + 32);
+    const fileCommentLen = zipBuf.readUInt16LE(ptr + 32);
     const localOffset = zipBuf.readUInt32LE(ptr + 42);
 
-    const name = zipBuf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
-    ptr += 46 + nameLen + extraLen + commentLen;
+    const nextPtr = ptr + 46 + nameLen + extraLen + fileCommentLen;
+    if (nextPtr > cdEnd || nextPtr > eocdOffset) {
+      throw new Error('CRITICAL: Central Directory entry exceeds Central Directory bounds');
+    }
 
+    const name = zipBuf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
+    ptr = nextPtr;
+
+    const nameSegments = name.split('/');
+    if (
+      !name ||
+      name.includes('\0') ||
+      name.includes('\\') ||
+      name.includes(':') ||
+      name.startsWith('/') ||
+      nameSegments.includes('..') ||
+      nameSegments.includes('.')
+    ) {
+      throw new Error(`CRITICAL: Unsafe ZIP entry path '${name}'`);
+    }
+
+    if (localOffset < 0 || localOffset + 30 > cdOffset) {
+      throw new Error(`CRITICAL: Out-of-bounds Local File Header offset for '${name}'`);
+    }
     if (zipBuf.readUInt32LE(localOffset) !== 0x04034b50) {
       throw new Error(`CRITICAL: Corrupt Local File Header for '${name}'`);
     }
     const localNameLen = zipBuf.readUInt16LE(localOffset + 26);
     const localExtraLen = zipBuf.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-    const compData = zipBuf.subarray(dataStart, dataStart + compSize);
+    const dataEnd = dataStart + compSize;
+    if (dataStart > cdOffset || dataEnd > cdOffset) {
+      throw new Error(`CRITICAL: Out-of-bounds compressed payload for '${name}'`);
+    }
+    const compData = zipBuf.subarray(dataStart, dataEnd);
 
     const rawData = method === 0
       ? Buffer.from(compData)
@@ -210,7 +309,14 @@ export function readZipEntries(zipBuf) {
     if (crc32(rawData) !== expectedCrc) {
       throw new Error(`CRITICAL: CRC-32 mismatch for '${name}'`);
     }
+    if (result.has(name)) {
+      throw new Error(`CRITICAL: Duplicate ZIP entry path '${name}'`);
+    }
     result.set(name, rawData);
+  }
+
+  if (ptr !== cdEnd) {
+    throw new Error('CRITICAL: Central Directory size mismatch');
   }
 
   return result;

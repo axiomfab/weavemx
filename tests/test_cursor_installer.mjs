@@ -11,6 +11,7 @@ import {
 } from '../src/adapter_builder.mjs';
 import {
   CURSOR_MCP_SERVER_NAME,
+  normalizePosixPath,
   buildCursorMcpServerEntry,
   mergeCursorMcpConfig,
   installCursorAdapter
@@ -548,5 +549,164 @@ test('KidsWiki End-to-End Cursor Smoke Test (#25) - drives full 2-stage pipeline
   } finally {
     if (client) await client.close();
     fs.rmSync(tmpWorkspace, { recursive: true, force: true });
+  }
+});
+
+test('Cursor Installer Hardening (#82) - zero-arg options, whitespace trimming, directory --server-path rejection, pre-validation before buildAdapters, UTF-8 BOM, symlink containment, and atomic writes', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-cursor-82-'));
+  try {
+    // 1. Default options = {} throws clean CRITICAL validation error instead of destructuring TypeError
+    assert.throws(() => installCursorAdapter(), /CRITICAL: 'repoRoot' must be a non-empty string/);
+    assert.throws(() => installCursorAdapter(null), /CRITICAL: 'options' must be a non-null plain object/);
+    assert.throws(() => installCursorAdapter('bad'), /CRITICAL: 'options' must be a non-null plain object/);
+
+    // 2. Leading/trailing whitespace on absolute paths is trimmed before path.resolve
+    const sampleAbsPath = path.resolve(tmpRoot, 'custom_mcp_server.mjs');
+    assert.equal(
+      normalizePosixPath(`   ${sampleAbsPath}   `),
+      sampleAbsPath.replace(/\\/g, '/')
+    );
+
+    const trimmedTarget = path.join(tmpRoot, 'trimmed-project');
+    fs.mkdirSync(trimmedTarget);
+    const defaultServer = path.join(REPO_ROOT, 'src', 'mcp_server.mjs');
+    const trimRes = installCursorAdapter({
+      repoRoot: `  ${REPO_ROOT}  `,
+      targetDir: `  ${trimmedTarget}  `,
+      serverScriptPath: `  ${defaultServer}  `
+    });
+    assert.equal(trimRes.targetDir, path.resolve(trimmedTarget));
+    assert.equal(trimRes.mcpServer.args[0], defaultServer.replace(/\\/g, '/'));
+
+    // 3. Directory passed as serverScriptPath (--server-path) is rejected before writing any files
+    const dirServerTarget = path.join(tmpRoot, 'dir-server-project');
+    fs.mkdirSync(dirServerTarget);
+    assert.throws(
+      () =>
+        installCursorAdapter({
+          repoRoot: REPO_ROOT,
+          targetDir: dirServerTarget,
+          serverScriptPath: path.join(REPO_ROOT, 'src')
+        }),
+      /CRITICAL: MCP server script path is not a file/
+    );
+    assert.equal(fs.existsSync(path.join(dirServerTarget, '.cursor')), false);
+
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [INSTALLER_SCRIPT, '--target', dirServerTarget, '--server-path', path.join(REPO_ROOT, 'src')],
+          { cwd: REPO_ROOT, stdio: 'pipe' }
+        ),
+      /CRITICAL: MCP server script path is not a file/
+    );
+    assert.equal(fs.existsSync(path.join(dirServerTarget, '.cursor')), false);
+
+    // 4. Malformed or schema-invalid .cursor/mcp.json fails BEFORE buildAdapters writes any .cursor/rules or .cursor/agents
+    const badJsonTarget = path.join(tmpRoot, 'prevalidate-bad-json');
+    fs.mkdirSync(path.join(badJsonTarget, '.cursor'), { recursive: true });
+    fs.writeFileSync(path.join(badJsonTarget, '.cursor', 'mcp.json'), '{ broken: true', 'utf8');
+    assert.throws(
+      () => installCursorAdapter({ repoRoot: REPO_ROOT, targetDir: badJsonTarget }),
+      /CRITICAL: Existing .*mcp\.json' contains invalid JSON/
+    );
+    assert.equal(
+      fs.existsSync(path.join(badJsonTarget, '.cursor', 'rules')),
+      false,
+      'Malformed mcp.json must not leave half-installed .cursor/rules on disk'
+    );
+    assert.equal(
+      fs.existsSync(path.join(badJsonTarget, '.cursor', 'agents')),
+      false,
+      'Malformed mcp.json must not leave half-installed .cursor/agents on disk'
+    );
+
+    const badShapeTarget = path.join(tmpRoot, 'prevalidate-bad-shape');
+    fs.mkdirSync(path.join(badShapeTarget, '.cursor'), { recursive: true });
+    fs.writeFileSync(path.join(badShapeTarget, '.cursor', 'mcp.json'), '{"mcpServers": []}', 'utf8');
+    assert.throws(
+      () => installCursorAdapter({ repoRoot: REPO_ROOT, targetDir: badShapeTarget }),
+      /CRITICAL: 'mcpServers' must be a non-null plain object/
+    );
+    assert.equal(fs.existsSync(path.join(badShapeTarget, '.cursor', 'rules')), false);
+    assert.equal(fs.existsSync(path.join(badShapeTarget, '.cursor', 'agents')), false);
+
+    // 5. UTF-8 BOM (^\uFEFF) in existing .cursor/mcp.json is stripped before JSON.parse and rewritten atomically without leftover temp files
+    const bomTarget = path.join(tmpRoot, 'bom-project');
+    const bomCursorDir = path.join(bomTarget, '.cursor');
+    const bomMcpPath = path.join(bomCursorDir, 'mcp.json');
+    fs.mkdirSync(bomCursorDir, { recursive: true });
+    const bomContent = `\uFEFF${JSON.stringify(
+      {
+        mcpServers: {
+          existing_tool: { command: 'npx', args: ['-y', 'some-mcp-tool'] }
+        }
+      },
+      null,
+      2
+    )}\n`;
+    fs.writeFileSync(bomMcpPath, bomContent, 'utf8');
+
+    const bomRes = installCursorAdapter({ repoRoot: REPO_ROOT, targetDir: bomTarget });
+    assert.equal(bomRes.mcpStatus, 'updated');
+    const writtenRaw = fs.readFileSync(bomMcpPath, 'utf8');
+    assert.equal(writtenRaw.startsWith('\uFEFF'), false, 'Atomic rewrite must emit BOM-free UTF-8');
+    const parsedBomMerged = JSON.parse(writtenRaw);
+    assert.deepEqual(parsedBomMerged.mcpServers.existing_tool, {
+      command: 'npx',
+      args: ['-y', 'some-mcp-tool']
+    });
+    assert.equal(parsedBomMerged.mcpServers[CURSOR_MCP_SERVER_NAME].command, 'node');
+    const cursorDirEntries = fs.readdirSync(bomCursorDir);
+    assert.equal(
+      cursorDirEntries.some((name) => name.endsWith('.tmp')),
+      false,
+      'Atomic write must not leave sibling .tmp files behind'
+    );
+
+    const bomIdem = installCursorAdapter({ repoRoot: REPO_ROOT, targetDir: bomTarget });
+    assert.equal(bomIdem.mcpStatus, 'unchanged');
+
+    // 6. Escaping symlinks on .cursor or .cursor/mcp.json are rejected before touching external targets or writing adapter files
+    const outsideDir = path.join(tmpRoot, 'outside-secret');
+    fs.mkdirSync(outsideDir);
+    const outsideMcp = path.join(outsideDir, 'external-mcp.json');
+    fs.writeFileSync(outsideMcp, '{"mcpServers":{}}\n', 'utf8');
+
+    const symlinkDirTarget = path.join(tmpRoot, 'symlink-cursor-dir');
+    fs.mkdirSync(symlinkDirTarget);
+    fs.symlinkSync(outsideDir, path.join(symlinkDirTarget, '.cursor'), 'dir');
+    assert.throws(
+      () => installCursorAdapter({ repoRoot: REPO_ROOT, targetDir: symlinkDirTarget }),
+      /CRITICAL: Symlink .* escapes target project directory/
+    );
+    assert.equal(fs.existsSync(path.join(outsideDir, 'rules')), false);
+
+    const symlinkFileTarget = path.join(tmpRoot, 'symlink-mcp-file');
+    fs.mkdirSync(path.join(symlinkFileTarget, '.cursor'), { recursive: true });
+    fs.symlinkSync(outsideMcp, path.join(symlinkFileTarget, '.cursor', 'mcp.json'), 'file');
+    assert.throws(
+      () => installCursorAdapter({ repoRoot: REPO_ROOT, targetDir: symlinkFileTarget }),
+      /CRITICAL: Symlink .* escapes target project directory/
+    );
+    assert.equal(fs.existsSync(path.join(symlinkFileTarget, '.cursor', 'rules')), false);
+    assert.equal(fs.readFileSync(outsideMcp, 'utf8'), '{"mcpServers":{}}\n');
+
+    const danglingSymlinkTarget = path.join(tmpRoot, 'dangling-symlink-mcp');
+    fs.mkdirSync(path.join(danglingSymlinkTarget, '.cursor'), { recursive: true });
+    fs.symlinkSync(
+      path.join(outsideDir, 'nonexistent-outside.json'),
+      path.join(danglingSymlinkTarget, '.cursor', 'mcp.json'),
+      'file'
+    );
+    assert.throws(
+      () => installCursorAdapter({ repoRoot: REPO_ROOT, targetDir: danglingSymlinkTarget }),
+      /CRITICAL: Symlink .* escapes target project directory/
+    );
+    assert.equal(fs.existsSync(path.join(danglingSymlinkTarget, '.cursor', 'rules')), false);
+    assert.equal(fs.existsSync(path.join(outsideDir, 'nonexistent-outside.json')), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

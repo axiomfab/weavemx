@@ -44,40 +44,42 @@ export function inferLookupRoots(agentDir) {
   const fsRoot = path.parse(resolvedAgentDir).root;
 
   // Locate structural 'runs' or legacy 'output' segment (<workspaceRoot>/runs/<context_slug>/...)
-  // without being fooled by agent or subgroup directories named 'runs' or 'output'.
-  const firstAgentsIdx = parts.indexOf('agents');
-  const maxContainerIdx = firstAgentsIdx !== -1 ? firstAgentsIdx : parts.length - 1;
+  // scanning outer-to-inner so:
+  // 1. An ancestor directory named 'agents' above the workspace never truncates search;
+  // 2. A <context_slug> named 'runs' or 'output' (e.g. /ws/runs/runs/stage01_x/...) never shadows
+  //    the enclosing 'runs'/'output' container;
+  // 3. Any 'runs' or 'output' segment beneath an already-matched structural run's 'agents/'
+  //    directory (e.g. .../output/show_49/stage01_setup/agents/output/sub_a) is ignored.
+  let structuralIdx = -1;
+  let fallbackRunsIdx = -1;
+  let fallbackOutputIdx = -1;
 
-  function findBestContainerIndex(segmentName) {
-    let fallbackIdx = -1;
-    for (let i = maxContainerIdx - 1; i >= 1; i--) {
-      if (parts[i] !== segmentName || i + 1 >= parts.length) continue;
-      if (fallbackIdx === -1) fallbackIdx = i;
-      const nextSeg = parts[i + 2] || '';
-      const candidateCtx = parts.slice(0, i + 2).join(path.sep) || fsRoot;
-      if (
-        nextSeg === 'agents' ||
-        /^stage\d{2}_/i.test(nextSeg) ||
-        fs.existsSync(path.join(candidateCtx, 'weave.md'))
-      ) {
-        return { idx: i, structural: true };
+  for (let i = 1; i < parts.length - 1; i++) {
+    const seg = parts[i];
+    if (seg !== 'runs' && seg !== 'output') continue;
+    const nextSeg = parts[i + 2] || '';
+    const candidateCtx = parts.slice(0, i + 2).join(path.sep) || fsRoot;
+    if (
+      nextSeg === 'agents' ||
+      /^stage\d{2}_/i.test(nextSeg) ||
+      fs.existsSync(path.join(candidateCtx, 'weave.md'))
+    ) {
+      structuralIdx = i;
+      break;
+    }
+    // Avoid treating '.../agents/runs' or consecutive '.../runs/runs' slug as fallback container
+    if (parts[i - 1] !== 'agents') {
+      if (seg === 'runs' && (fallbackRunsIdx === -1 || parts[i - 1] !== 'runs')) {
+        fallbackRunsIdx = i;
+      } else if (seg === 'output' && (fallbackOutputIdx === -1 || parts[i - 1] !== 'output')) {
+        fallbackOutputIdx = i;
       }
     }
-    return { idx: fallbackIdx, structural: false };
   }
 
-  const runsMatch = findBestContainerIndex('runs');
-  const outputMatch = findBestContainerIndex('output');
-  let runsIdx = -1;
-  if (runsMatch.structural) {
-    runsIdx = runsMatch.idx;
-  } else if (outputMatch.structural) {
-    runsIdx = outputMatch.idx;
-  } else if (runsMatch.idx !== -1) {
-    runsIdx = runsMatch.idx;
-  } else {
-    runsIdx = outputMatch.idx;
-  }
+  const runsIdx = structuralIdx !== -1
+    ? structuralIdx
+    : (fallbackRunsIdx !== -1 ? fallbackRunsIdx : fallbackOutputIdx);
 
   if (runsIdx > 0 && runsIdx + 1 < parts.length) {
     const rawWorkspaceRoot = parts.slice(0, runsIdx).join(path.sep);

@@ -29,6 +29,7 @@ const ALLOWED_TARGET_KEYS = new Set([
   'protocolsDir',
   'protocolFormat',
   'agentsDir',
+  'agentFormat',
   'mirrorAgentsDirs',
   'workerAgentsDir'
 ]);
@@ -43,6 +44,7 @@ const ALLOWED_TOOL_KEYS = new Set([
   'shell',
   'shellNote',
   'subagent',
+  'wait',
   'resume',
   'manageSubagents'
 ]);
@@ -57,8 +59,10 @@ const ALLOWED_MCP_KEYS = new Set([
 
 const ALLOWED_REVISION_KEYS = new Set(['mode', 'handleKey']);
 const ALLOWED_AGENT_FM_KEYS = new Set(['agyFlags']);
+const ALLOWED_TOML_AGENT_KEYS = new Set(['name', 'description', 'model', 'developer_instructions']);
 
 export const SUPPORTED_PROTOCOL_FORMATS = Object.freeze(['skill', 'mdc', 'rule']);
+export const SUPPORTED_AGENT_FORMATS = Object.freeze(['md', 'toml']);
 export const SUPPORTED_MCP_STYLES = Object.freeze(['wrapper', 'prefixed', 'direct']);
 export const SUPPORTED_REVISION_MODES = Object.freeze(['resume', 'stateless']);
 
@@ -249,6 +253,14 @@ export function validateHarnessConfig(config) {
       `CRITICAL: 'targets.protocolFormat' must be one of [${SUPPORTED_PROTOCOL_FORMATS.join(', ')}], got '${String(config.targets.protocolFormat)}'.`
     );
   }
+  if (
+    config.targets.agentFormat !== undefined &&
+    !SUPPORTED_AGENT_FORMATS.includes(config.targets.agentFormat)
+  ) {
+    throw new Error(
+      `CRITICAL: 'targets.agentFormat' must be one of [${SUPPORTED_AGENT_FORMATS.join(', ')}], got '${String(config.targets.agentFormat)}'.`
+    );
+  }
   if (config.targets.mirrorAgentsDirs !== undefined) {
     if (!Array.isArray(config.targets.mirrorAgentsDirs)) {
       throw new TypeError("CRITICAL: 'targets.mirrorAgentsDirs' must be an array of relative directory strings.");
@@ -281,7 +293,7 @@ export function validateHarnessConfig(config) {
   if (config.tools.shellNote !== undefined && typeof config.tools.shellNote !== 'string') {
     throw new TypeError("CRITICAL: 'tools.shellNote' must be a string.");
   }
-  for (const nullableTool of ['resume', 'manageSubagents']) {
+  for (const nullableTool of ['wait', 'resume', 'manageSubagents']) {
     if (config.tools[nullableTool] !== undefined && config.tools[nullableTool] !== null) {
       assertNonEmptyString(config.tools[nullableTool], `tools.${nullableTool}`);
     }
@@ -381,14 +393,19 @@ function buildProtocolFrontmatter(format, name, foldedLines) {
  * @param {(toolName: string) => string} mcpToolRef
  * @returns {string}
  */
+function uniqueStrings(items) {
+  return Array.from(new Set(items.filter((item) => typeof item === 'string' && item.length > 0)));
+}
+
 function buildAgentFrontmatter(agentName, config, mcpToolRef) {
   const isAgy = Boolean(config.agentFrontmatter?.agyFlags);
 
   if (agentName === 'provisioner') {
-    const tools = [config.tools.read];
+    const rawTools = [config.tools.read];
     if (config.mcp.style !== 'wrapper') {
-      tools.push(mcpToolRef('weave_init'));
+      rawTools.push(mcpToolRef('weave_init'));
     }
+    const tools = uniqueStrings(rawTools);
     const lines = [
       '---',
       'name: provisioner',
@@ -408,19 +425,19 @@ function buildAgentFrontmatter(agentName, config, mcpToolRef) {
   }
 
   const coordLabel = config.revision.mode === 'resume' ? 'dispatch/messaging' : 'dispatch/revisions';
-  const tools = [config.tools.read, config.tools.subagent];
-  if (
-    config.revision.mode === 'resume' &&
-    config.tools.resume &&
-    !tools.includes(config.tools.resume)
-  ) {
-    tools.push(config.tools.resume);
+  const rawTools = [config.tools.read, config.tools.subagent];
+  if (config.tools.wait) {
+    rawTools.push(config.tools.wait);
+  }
+  if (config.revision.mode === 'resume' && config.tools.resume) {
+    rawTools.push(config.tools.resume);
   }
   if (config.mcp.style !== 'wrapper') {
     for (const mcpName of ['weave_init', 'weave_discover_agents', 'weave_update', 'weave_read']) {
-      tools.push(mcpToolRef(mcpName));
+      rawTools.push(mcpToolRef(mcpName));
     }
   }
+  const tools = uniqueStrings(rawTools);
 
   const lines = [
     '---',
@@ -455,9 +472,18 @@ export function buildTemplateContext(config) {
   const mcpToolRef = (toolName) =>
     mcp.style === 'wrapper' ? toolName : `${prefix}${toolName}`;
 
-  const readSlash = tools.readAlt ? `\`${tools.read}\` / \`${tools.readAlt}\`` : `\`${tools.read}\``;
-  const altReadSlash = tools.readAlt ? `\`${tools.readAlt}\` / \`${tools.read}\`` : `\`${tools.read}\``;
-  const writeSlash = tools.writeAlt ? `\`${tools.write}\` / \`${tools.writeAlt}\`` : `\`${tools.write}\``;
+  const readSlash =
+    tools.readAlt && tools.readAlt !== tools.read
+      ? `\`${tools.read}\` / \`${tools.readAlt}\``
+      : `\`${tools.read}\``;
+  const altReadSlash =
+    tools.readAlt && tools.readAlt !== tools.read
+      ? `\`${tools.readAlt}\` / \`${tools.read}\``
+      : `\`${tools.read}\``;
+  const writeSlash =
+    tools.writeAlt && tools.writeAlt !== tools.write
+      ? `\`${tools.write}\` / \`${tools.writeAlt}\``
+      : `\`${tools.write}\``;
   const primaryAltRead = tools.readAlt || tools.read;
   const primaryAltWrite = tools.writeAlt || tools.write;
 
@@ -520,25 +546,36 @@ export function buildTemplateContext(config) {
     : `Configure subagents with \`${models.fast}\` (recommended default for lightweight roles) or \`${models.inherit}\` so every worker reliably invokes \`${mcp.serverName}\` MCP tools.`;
 
   // Provisioner & Stage Orchestrator invocation strings
+  const waitTool = tools.wait || null;
   const provisionerInvokeCall = isAgy
     ? `Invoke \`provisioner\` (\`TypeName: "provisioner"\` or \`"weavemx:provisioner"\`, \`Model: "${models.fast}"\`, \`Role: "provisioner"\`)`
-    : `Invoke \`provisioner\` via \`${tools.subagent}\` (agent \`"provisioner"\`, model \`"${models.fast}"\`, role \`"provisioner"\`)`;
+    : waitTool
+      ? `Invoke \`provisioner\` via \`${tools.subagent}\` (agent \`"provisioner"\`, model \`"${models.fast}"\`, role \`"provisioner"\`) and call \`${waitTool}\` until \`PROVISIONING_COMPLETE\``
+      : `Invoke \`provisioner\` via \`${tools.subagent}\` (agent \`"provisioner"\`, model \`"${models.fast}"\`, role \`"provisioner"\`)`;
 
   const orchDispatchProvisionerHead = isAgy
     ? `Invoke \`TypeName: "provisioner"\` (or \`"weavemx:provisioner"\`), \`Model: "${models.fast}"\`, \`Role: "provisioner"\``
-    : `Invoke \`provisioner\` via \`${tools.subagent}\` (model \`"${models.fast}"\`, role \`"provisioner"\`)`;
+    : waitTool
+      ? `Invoke \`provisioner\` via \`${tools.subagent}\` (model \`"${models.fast}"\`, role \`"provisioner"\`) and call \`${waitTool}\` until \`PROVISIONING_COMPLETE\``
+      : `Invoke \`provisioner\` via \`${tools.subagent}\` (model \`"${models.fast}"\`, role \`"provisioner"\`)`;
 
   const orchDispatchStageHead = isAgy
     ? `Invoke \`TypeName: "stage_orchestrator"\` (or \`"weavemx:stage_orchestrator"\`), \`Model: "${models.inherit}"\`, \`Role: "stage_orchestrator_<stage_slug>"\``
-    : `Invoke \`stage_orchestrator\` via \`${tools.subagent}\` (model \`"${models.inherit}"\`, role \`"stage_orchestrator_<stage_slug>"\`)`;
+    : waitTool
+      ? `Invoke \`stage_orchestrator\` via \`${tools.subagent}\` (model \`"${models.inherit}"\`, role \`"stage_orchestrator_<stage_slug>"\`) and call \`${waitTool}\` until \`STAGE_COMPLETED\``
+      : `Invoke \`stage_orchestrator\` via \`${tools.subagent}\` (model \`"${models.inherit}"\`, role \`"stage_orchestrator_<stage_slug>"\`)`;
 
   const stageOrchProtocolBCall = isAgy
     ? `invoke \`stage_orchestrator\` (\`TypeName: "stage_orchestrator"\` or \`"weavemx:stage_orchestrator"\`, \`Model: "${models.inherit}"\`, \`Role: "suborchestrator_<unit_id>"\`, concurrently only if \`execute in parallel\` is declared)`
-    : `invoke \`stage_orchestrator\` via \`${tools.subagent}\` (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`, concurrently only if \`execute in parallel\` is declared)`;
+    : waitTool
+      ? `invoke \`stage_orchestrator\` via \`${tools.subagent}\` and await completion via \`${waitTool}\` (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`, concurrently only if \`execute in parallel\` is declared)`
+      : `invoke \`stage_orchestrator\` via \`${tools.subagent}\` (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`, concurrently only if \`execute in parallel\` is declared)`;
 
   const orchProtocolBHead = isAgy
     ? `Invoke \`TypeName: "stage_orchestrator"\` (or \`"weavemx:stage_orchestrator"\`), \`Model: "${models.inherit}"\`, \`Role: "suborchestrator_<unit_id>"\` (**never** \`TypeName: "self"\`, avoiding \`18K–27K\` main-harness prefill bloat; dispatch concurrently only if \`execute in parallel\` is declared)`
-    : `Invoke \`stage_orchestrator\` via \`${tools.subagent}\` (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`, avoiding main-harness context bloat; dispatch concurrently only if \`execute in parallel\` is declared)`;
+    : waitTool
+      ? `Invoke \`stage_orchestrator\` via \`${tools.subagent}\` and await \`CLUSTER_COMPLETED\` via \`${waitTool}\` (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`, avoiding main-harness context bloat; dispatch concurrently only if \`execute in parallel\` is declared)`
+      : `Invoke \`stage_orchestrator\` via \`${tools.subagent}\` (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`, avoiding main-harness context bloat; dispatch concurrently only if \`execute in parallel\` is declared)`;
 
   const clusterChildTypeLabel = isAgy ? 'TypeName' : 'Agent';
 
@@ -553,7 +590,9 @@ export function buildTemplateContext(config) {
 
   const stageOrchProtocolADispatch = isAgy
     ? `Invoke each worker via \`${tools.subagent}\` using \`TypeName: "<filename_stem_of_instructions_file>"\` and \`Role: "<agent_id>"\` (omit \`Model\`; never tell a worker to read its own \`instructions_file\`)`
-    : `Invoke each worker via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell a worker to read its own \`instructions_file\`)`;
+    : waitTool
+      ? `Invoke each worker via \`${tools.subagent}\` (and call \`${waitTool}\` to await worker completion) using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell a worker to read its own \`instructions_file\`)`
+      : `Invoke each worker via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell a worker to read its own \`instructions_file\`)`;
 
   let stageOrchProtocolAPost;
   let stageOrchIdlePreservation;
@@ -575,11 +614,17 @@ export function buildTemplateContext(config) {
     const handle = revision.handleKey;
     const viaResume = isSameResumeTool
       ? `by resuming via \`${tools.resume}\` (\`resume: "<${handle}>"\`)`
-      : `via \`${tools.resume}\``;
+      : waitTool
+        ? `via \`${tools.resume}\` (followed by \`${waitTool}\`)`
+        : `via \`${tools.resume}\``;
+    const freshSpawn = waitTool
+      ? `spawn a fresh \`${tools.subagent}\` (followed by \`${waitTool}\`)`
+      : `spawn a fresh \`${tools.subagent}\``;
+    const awaitAfterPersist = waitTool ? ` and call \`${waitTool}\` to await completion` : '';
 
     stageOrchProtocolAPost = isAgy
       ? `Immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`). Route intra-stage audit/handoff loops via \`${tools.resume}\` (max declared cycles, default 2) — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`), spawn a fresh \`${tools.subagent}\` instead of \`${tools.resume}\`, and persist the new \`${handle}\` via \`weave_update\`.`
-      : `Immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`). Route intra-stage audit/handoff loops ${viaResume} (max declared cycles, default 2) — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`), spawn a fresh \`${tools.subagent}\` instead of resuming, and persist the new \`${handle}\` via \`weave_update\`.`;
+      : `Immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`)${awaitAfterPersist}. Route intra-stage audit/handoff loops ${viaResume} (max declared cycles, default 2) — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`), ${freshSpawn} instead of resuming, and persist the new \`${handle}\` via \`weave_update\`.`;
 
     stageOrchIdlePreservation = tools.manageSubagents
       ? `Leave all child subagents **idle** (NEVER call \`${tools.manageSubagents}\` or \`kill\` any child session, preserving worker conversations for downstream surgical edits).`
@@ -587,7 +632,7 @@ export function buildTemplateContext(config) {
 
     stageOrchModeBDispatch = isAgy
       ? `Dispatch each child via \`${tools.subagent}\` (\`TypeName: "<child_type>"\`, \`Role: "<child_id>"\`, omit \`Model\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`), and route audit revisions via \`${tools.resume}\` (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\`).`
-      : `Dispatch each child via \`${tools.subagent}\` (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`), and route audit revisions ${viaResume} (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\`).`;
+      : `Dispatch each child via \`${tools.subagent}\` (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`)${waitTool ? `, call \`${waitTool}\` to await child completion` : ''}, and route audit revisions ${viaResume} (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\`, ${freshSpawn}, and persist the new \`${handle}\`).`;
 
     stageOrchModeBIdle = tools.manageSubagents
       ? 'leave all children idle (never `kill`)'
@@ -602,7 +647,7 @@ export function buildTemplateContext(config) {
       : [
           `## 3. Surgical Revision Resume (\`${tools.resume}\`) & Reset Exception`,
           '',
-          `When resumed via \`${tools.resume}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), retrieve the target worker's session handle (\`${handle}\` / \`conversation_id\` from session memory or \`weave_read\` / \`weave_discover_agents\`), forward feedback ${viaResume} (never spawn duplicate workers — **exception**: if instructed to \`reset <agent>\` for a fresh review round, call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
+          `When resumed via \`${tools.resume}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), retrieve the target worker's session handle (\`${handle}\` / \`conversation_id\` from session memory or \`weave_read\` / \`weave_discover_agents\`), forward feedback ${viaResume} (never spawn duplicate workers — **exception**: if instructed to \`reset <agent>\` for a fresh review round, call \`weave_init({"dir": "<dir>", "reset": true})\`, ${freshSpawn}, and persist the new \`${handle}\` via \`weave_update\`), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
         ].join('\n');
 
     orchKeepStageIdle = tools.manageSubagents
@@ -611,7 +656,7 @@ export function buildTemplateContext(config) {
 
     orchProtocolABody = isAgy
       ? `Dispatch via \`${tools.subagent}\` using \`TypeName: "<filename_stem_of_instructions_file>"\` and \`Role: "<agent_id>"\` (omit \`Model\`; never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`). For revisions, resume via \`${tools.resume}\` unless \`## Execution\` instructs to \`reset <agent>\` for a fresh round — in which case call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`.`
-      : `Dispatch via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`). For revisions, resume ${viaResume} unless \`## Execution\` instructs to \`reset <agent>\` for a fresh round — in which case call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`.`;
+      : `Dispatch via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`)${awaitAfterPersist}. For revisions, resume ${viaResume} unless \`## Execution\` instructs to \`reset <agent>\` for a fresh round — in which case call \`weave_init({"dir": "<dir>", "reset": true})\`, ${freshSpawn}, and persist the new \`${handle}\` via \`weave_update\`.`;
 
     orchProtocolBTail = tools.manageSubagents
       ? 'Wait for `CLUSTER_COMPLETED` and keep the cluster `stage_orchestrator` session idle (never `kill`).'
@@ -627,7 +672,7 @@ export function buildTemplateContext(config) {
 
     execRefMultistageItem = isAgy
       ? `The Root Orchestrator stays thin by delegating each stage (\`S1..SN\`) via \`${tools.subagent}\` to \`TypeName: "stage_orchestrator"\` (or \`"weavemx:stage_orchestrator"\`), \`Model: "${models.inherit}"\`, \`Role: "stage_orchestrator_<stage_slug>"\` (\`Mode: stage\`, passing \`Stage Guide\`, \`Stage Directory\`, \`Context Slug\`, and \`Runtime Parameters\`). Keep every completed \`stage_orchestrator\` session **idle** (never \`kill\` via \`${tools.manageSubagents}\`, preserving child worker conversations for surgical \`${tools.resume}\` edits).`
-      : `The Root Orchestrator stays thin by delegating each stage (\`S1..SN\`) via \`${tools.subagent}\` to \`stage_orchestrator\` (model \`"${models.inherit}"\`, role \`"stage_orchestrator_<stage_slug>"\`, \`Mode: stage\`, passing \`Stage Guide\`, \`Stage Directory\`, \`Context Slug\`, and \`Runtime Parameters\`). Keep every completed \`stage_orchestrator\` session **idle** (preserving child worker sessions for surgical ${resumeActionVerb} edits).`;
+      : `The Root Orchestrator stays thin by delegating each stage (\`S1..SN\`) via \`${tools.subagent}\`${waitTool ? ` (followed by \`${waitTool}\`)` : ''} to \`stage_orchestrator\` (model \`"${models.inherit}"\`, role \`"stage_orchestrator_<stage_slug>"\`, \`Mode: stage\`, passing \`Stage Guide\`, \`Stage Directory\`, \`Context Slug\`, and \`Runtime Parameters\`). Keep every completed \`stage_orchestrator\` session **idle** (preserving child worker sessions for surgical ${resumeActionVerb} edits).`;
 
     execRefProtocolAItems = isAgy
       ? [
@@ -636,12 +681,12 @@ export function buildTemplateContext(config) {
         ].join('\n')
       : [
           `1. Dispatch via \`${tools.subagent}\` (agent \`"<stem_of_instructions_file>"\`, role \`"<agent_id>"\`, pass \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` with \`context_slug\`, and local-only \`Required Output:\` if \`outputs\` is non-empty).`,
-          `2. Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`).`
+          `2. Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`)${waitTool ? `, then call \`${waitTool}\` to await worker completion` : ''}.`
         ].join('\n');
 
     execRefProtocolBItem1 = isAgy
       ? `Discover cluster child agents (\`filter_status: "initialized"\`), then invoke \`TypeName: "stage_orchestrator"\` (or \`"weavemx:stage_orchestrator"\`), \`Model: "${models.inherit}"\`, \`Role: "suborchestrator_<unit_id>"\` (**never** \`TypeName: "self"\`, avoiding \`18K–27K\` main-harness prefill bloat; dispatch concurrently only if \`execute in parallel\` is specified).`
-      : `Discover cluster child agents (\`filter_status: "initialized"\`), then invoke \`stage_orchestrator\` via \`${tools.subagent}\` (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`; dispatch concurrently only if \`execute in parallel\` is specified).`;
+      : `Discover cluster child agents (\`filter_status: "initialized"\`), then invoke \`stage_orchestrator\` via \`${tools.subagent}\`${waitTool ? ` and await \`CLUSTER_COMPLETED\` via \`${waitTool}\`` : ''} (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`; dispatch concurrently only if \`execute in parallel\` is specified).`;
 
     execRefProtocolBItem2 = isAgy
       ? `Pass \`Mode: cluster\`, \`Unit ID: <unit_id>\`, \`Context Slug: <context_slug>\`, and the ordered list of pre-initialized children (\`<child_id>\`, \`TypeName\`, \`WD\`, \`Params\`, local \`Output\`). \`stage_orchestrator\` enforces shared \`runs/<context_slug>/\` scoping, zero self/root \`weave.md\` writes, sequential child dispatch + immediate \`conversation_id\` persistence, \`${tools.resume}\` revision loops (max 2 cycles), single batch \`weave_read\` (\`dirs: [...]\`, \`expected_status: "completed"\`), idle child preservation (never \`kill\`), and a 1-line \`CLUSTER_COMPLETED\` ack.`
@@ -651,46 +696,50 @@ export function buildTemplateContext(config) {
       ? `route revisions via \`${tools.resume}\` to the idle \`stage_orchestrator\` or persisted worker \`conversation_id\` (\`status: "<stage_slug>/in_progress/iteration_<N>"\`)`
       : `route revisions ${viaResume} to the idle \`stage_orchestrator\` or persisted worker session (\`status: "<stage_slug>/in_progress/iteration_<N>"\`)`;
   } else {
-    // Stateless disk-backed revision fallback (e.g. Cursor, Codex)
-    stageOrchProtocolAPost = `Stateless revision fallback: when an intra-stage audit/handoff loop requires revisions (max declared cycles, default 2), re-dispatch the worker via \`${tools.subagent}\` in the same \`Assigned Working Directory: <dir>/\` with the critique bullets so it updates its on-disk deliverables and \`weave.md\` in place — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`) first to wipe prior artifacts while preserving static config, then spawn a fresh \`${tools.subagent}\`.`;
+    // Stateless disk-backed revision fallback (e.g. Cursor)
+    const viaSubagent = waitTool
+      ? `\`${tools.subagent}\` (followed by \`${waitTool}\`)`
+      : `\`${tools.subagent}\``;
+
+    stageOrchProtocolAPost = `Stateless revision fallback: when an intra-stage audit/handoff loop requires revisions (max declared cycles, default 2), re-dispatch the worker via ${viaSubagent} in the same \`Assigned Working Directory: <dir>/\` with the critique bullets so it updates its on-disk deliverables and \`weave.md\` in place — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`) first to wipe prior artifacts while preserving static config, then spawn a fresh ${viaSubagent}.`;
 
     stageOrchIdlePreservation =
       'Preserve all child working directories and `weave.md` manifests on disk so downstream surgical revisions can re-enter existing sandboxes without re-provisioning.';
 
-    stageOrchModeBDispatch = `Dispatch each child via \`${tools.subagent}\` (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), and route audit revisions via stateless disk-backed re-dispatch into \`<child_wd>/\` (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\` first).`;
+    stageOrchModeBDispatch = `Dispatch each child via ${viaSubagent} (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), and route audit revisions via stateless disk-backed re-dispatch into \`<child_wd>/\` (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\` first).`;
 
     stageOrchModeBIdle = 'preserve all child working directories on disk';
 
     stageOrchSection3 = [
       `## 3. Surgical Revision Fallback (Stateless Disk-Backed Re-Dispatch via \`${tools.subagent}\`) & Reset Exception`,
       '',
-      `When re-dispatched via \`${tools.subagent}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), inspect the stage's existing worker workspaces via \`weave_read\` / \`weave_discover_agents\`, re-dispatch ONLY the target worker in its existing \`<dir>/\` CWD with the revision bullets so it updates deliverables on disk in place (never create duplicate worker folders; if instructed to \`reset <agent>\` for a fresh review round, call \`weave_init({"dir": "<dir>", "reset": true})\` before spawning a fresh \`${tools.subagent}\`), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
+      `When re-dispatched via \`${tools.subagent}\` with revision feedback (e.g. from a Root Orchestrator User Review Gate), inspect the stage's existing worker workspaces via \`weave_read\` / \`weave_discover_agents\`, re-dispatch ONLY the target worker in its existing \`<dir>/\` CWD with the revision bullets so it updates deliverables on disk in place (never create duplicate worker folders; if instructed to \`reset <agent>\` for a fresh review round, call \`weave_init({"dir": "<dir>", "reset": true})\` before spawning a fresh ${viaSubagent}), run any required peer re-audit loop, re-verify via \`weave_read\`, and return the 1-line \`STAGE_COMPLETED\` or \`CLUSTER_COMPLETED\` ack.`
     ].join('\n');
 
     orchKeepStageIdle =
       '**Preserve Stage Sandboxes for Stateless Revisions**: Once a stage finishes, keep all `runs/<context_slug>/<stage_slug>/agents/*` directories and `weave.md` manifests intact on disk so downstream surgical edits can re-dispatch into existing worker sandboxes without re-provisioning.';
 
-    orchProtocolABody = `Dispatch via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). For revisions, re-dispatch the worker in the same \`<dir>/\` CWD so it updates on-disk artifacts in place (or call \`weave_init({"dir": "<dir>", "reset": true})\` first if \`## Execution\` instructs to \`reset <agent>\` for a fresh round).`;
+    orchProtocolABody = `Dispatch via ${viaSubagent} using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). For revisions, re-dispatch the worker in the same \`<dir>/\` CWD so it updates on-disk artifacts in place (or call \`weave_init({"dir": "<dir>", "reset": true})\` first if \`## Execution\` instructs to \`reset <agent>\` for a fresh round).`;
 
     orchProtocolBTail =
       'Wait for `CLUSTER_COMPLETED` and keep all cluster child directories intact on disk.';
 
-    orchGateRevisionRouting = `route feedback via stateless disk-backed fallback by re-dispatching \`stage_orchestrator\` for \`<stage_slug>\` via \`${tools.subagent}\` (or re-dispatching the target worker directly in its existing \`<dir>/\` CWD discovered via \`weave_read\` / \`weave_discover_agents\` in stageless mode so it updates deliverables on disk in place)`;
+    orchGateRevisionRouting = `route feedback via stateless disk-backed fallback by re-dispatching \`stage_orchestrator\` for \`<stage_slug>\` via ${viaSubagent} (or re-dispatching the target worker directly in its existing \`<dir>/\` CWD discovered via \`weave_read\` / \`weave_discover_agents\` in stageless mode so it updates deliverables on disk in place)`;
 
     weaveAgentWakeupTrigger = `stateless re-dispatch via \`${tools.subagent}\``;
 
-    execRefMultistageItem = `The Root Orchestrator stays thin by delegating each stage (\`S1..SN\`) via \`${tools.subagent}\` to \`stage_orchestrator\` (model \`"${models.inherit}"\`, role \`"stage_orchestrator_<stage_slug>"\`, \`Mode: stage\`, passing \`Stage Guide\`, \`Stage Directory\`, \`Context Slug\`, and \`Runtime Parameters\`). Keep all completed stage directories intact on disk for stateless surgical revisions.`;
+    execRefMultistageItem = `The Root Orchestrator stays thin by delegating each stage (\`S1..SN\`) via ${viaSubagent} to \`stage_orchestrator\` (model \`"${models.inherit}"\`, role \`"stage_orchestrator_<stage_slug>"\`, \`Mode: stage\`, passing \`Stage Guide\`, \`Stage Directory\`, \`Context Slug\`, and \`Runtime Parameters\`). Keep all completed stage directories intact on disk for stateless surgical revisions.`;
 
     execRefProtocolAItems = [
-      `1. Dispatch via \`${tools.subagent}\` (agent \`"<stem_of_instructions_file>"\`, role \`"<agent_id>"\`, pass \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` with \`context_slug\`, and local-only \`Required Output:\` if \`outputs\` is non-empty).`,
-      `2. Stateless revisions: re-dispatch the target worker via \`${tools.subagent}\` in the same \`<dir>/\` CWD so it updates existing deliverables and \`weave.md\` on disk in place.`
+      `1. Dispatch via ${viaSubagent} (agent \`"<stem_of_instructions_file>"\`, role \`"<agent_id>"\`, pass \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` with \`context_slug\`, and local-only \`Required Output:\` if \`outputs\` is non-empty).`,
+      `2. Stateless revisions: re-dispatch the target worker via ${viaSubagent} in the same \`<dir>/\` CWD so it updates existing deliverables and \`weave.md\` on disk in place.`
     ].join('\n');
 
-    execRefProtocolBItem1 = `Discover cluster child agents (\`filter_status: "initialized"\`), then invoke \`stage_orchestrator\` via \`${tools.subagent}\` (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`; dispatch concurrently only if \`execute in parallel\` is specified).`;
+    execRefProtocolBItem1 = `Discover cluster child agents (\`filter_status: "initialized"\`), then invoke \`stage_orchestrator\` via ${viaSubagent} (model \`"${models.inherit}"\`, role \`"suborchestrator_<unit_id>"\`; dispatch concurrently only if \`execute in parallel\` is specified).`;
 
     execRefProtocolBItem2 = `Pass \`Mode: cluster\`, \`Unit ID: <unit_id>\`, \`Context Slug: <context_slug>\`, and the ordered list of pre-initialized children (\`<child_id>\`, \`Agent\`, \`WD\`, \`Params\`, local \`Output\`). \`stage_orchestrator\` enforces shared \`runs/<context_slug>/\` scoping, zero self/root \`weave.md\` writes, sequential child dispatch, stateless disk-backed revision loops (max 2 cycles), single batch \`weave_read\` (\`dirs: [...]\`, \`expected_status: "completed"\`), on-disk sandbox preservation, and a 1-line \`CLUSTER_COMPLETED\` ack.`;
 
-    execRefGateRevision = `route revisions via stateless disk-backed re-dispatch (\`${tools.subagent}\`) into \`stage_orchestrator\` or the existing worker \`<dir>/\` CWD (\`status: "<stage_slug>/in_progress/iteration_<N>"\`)`;
+    execRefGateRevision = `route revisions via stateless disk-backed re-dispatch (${viaSubagent}) into \`stage_orchestrator\` or the existing worker \`<dir>/\` CWD (\`status: "<stage_slug>/in_progress/iteration_<N>"\`)`;
   }
 
   const weaveAgentIntroLine =
@@ -705,6 +754,7 @@ export function buildTemplateContext(config) {
       : [`  - ${mcpToolRef('weave_verify')}`, `  - ${mcpToolRef('weave_update')}`];
   const workerSkillLines =
     targets.protocolFormat === 'skill' ? ['skills:', '  - weave-agent'] : [];
+  const builtinToolSummary = uniqueStrings([tools.read, tools.write, tools.shell]).join(', ');
 
   const authoringAgentFrontmatterBlock = isAgy
     ? [
@@ -731,14 +781,16 @@ export function buildTemplateContext(config) {
         ...workerSkillLines,
         'tools:',
         `  - ${tools.read}`,
-        `  - <builtin_tool> # Built-in tools (${tools.read}, ${tools.write}, ${tools.shell})`,
+        `  - <builtin_tool> # Built-in tools (${builtinToolSummary})`,
         ...workerMcpToolLines,
         '---'
       ].join('\n');
 
   const authoringAgentToolsConstraint = isAgy
     ? 'Always include `view_file` (required to load the `weave-agent` skill and read declared `inputs`), plus only the additional built-in tools required by the role (omit `run_command` unless shell execution is needed). **NEVER** list `call_mcp_tool` or `weave__*` in `tools:` (`inheritMcp: true` grants MCP access automatically).'
-    : `Always include \`${tools.read}\` (required to load the \`weave-agent\` ${protocolNoun} and read declared \`inputs\`), plus only the additional built-in tools required by the role (omit \`${tools.shell}\` unless shell execution is needed)${mcp.style === 'wrapper' ? '' : `, along with \`${mcpToolRef('weave_verify')}\` and \`${mcpToolRef('weave_update')}\``}.`;
+    : tools.shell === tools.read
+      ? `Always include \`${tools.read}\` (required to load the \`weave-agent\` ${protocolNoun} and read declared \`inputs\`), plus only the additional built-in tools required by the role (such as \`${tools.write}\` when file edits are needed)${mcp.style === 'wrapper' ? '' : `, along with \`${mcpToolRef('weave_verify')}\` and \`${mcpToolRef('weave_update')}\``}.`
+      : `Always include \`${tools.read}\` (required to load the \`weave-agent\` ${protocolNoun} and read declared \`inputs\`), plus only the additional built-in tools required by the role (omit \`${tools.shell}\` unless shell execution is needed)${mcp.style === 'wrapper' ? '' : `, along with \`${mcpToolRef('weave_verify')}\` and \`${mcpToolRef('weave_update')}\``}.`;
 
   const authoringAgentZeroBoilerplate = isAgy
     ? 'Never write `call_mcp_tool` instructions or JSON schemas in agent definitions; `weave-agent` handles all status tool calls automatically.'
@@ -768,8 +820,7 @@ export function buildTemplateContext(config) {
         'subagent: true',
         ...workerSkillLines,
         'tools:',
-        `  - ${tools.read}`,
-        `  - ${tools.write}`,
+        ...uniqueStrings([tools.read, tools.write]).map((t) => `  - ${t}`),
         ...workerMcpToolLines,
         '---'
       ].join('\n');
@@ -799,8 +850,7 @@ export function buildTemplateContext(config) {
         'subagent: true',
         ...workerSkillLines,
         'tools:',
-        `  - ${tools.read}`,
-        `  - ${tools.shell}`,
+        ...uniqueStrings([tools.read, tools.shell]).map((t) => `  - ${t}`),
         ...workerMcpToolLines,
         '---'
       ].join('\n');
@@ -1196,6 +1246,239 @@ export function resolveAuthoringReferenceRelativePath(targets, fileName) {
 }
 
 /**
+ * Computes the relative output path for a control-plane agent file based on `targets.agentFormat`.
+ * @param {Record<string, any>} targets
+ * @param {string} agentName
+ * @param {string} [agentDirOverride]
+ * @returns {string}
+ */
+export function resolveAgentRelativePath(targets, agentName, agentDirOverride) {
+  const base = (agentDirOverride || targets.agentsDir).replace(/\\/g, '/');
+  const ext = targets.agentFormat === 'toml' ? 'toml' : 'md';
+  return `${base}/${agentName}.${ext}`;
+}
+
+function escapeTomlMultilineBasic(text) {
+  let escaped = text
+    .replace(/\r\n/g, '\n')
+    .replace(/\\/g, '\\\\')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, (ch) =>
+      `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`
+    )
+    .replace(/"""/g, '""\\"');
+  if (escaped.endsWith('"')) {
+    escaped = `${escaped.slice(0, -1)}\\"`;
+  }
+  return escaped;
+}
+
+function buildTomlAgentContent({ name, description, model, body }, eol = '\n') {
+  const cleanBody = body.replace(/^\r?\n+/, '').replace(/\r\n/g, '\n');
+  const escapedBody = escapeTomlMultilineBasic(
+    cleanBody.endsWith('\n') ? cleanBody : `${cleanBody}\n`
+  );
+  const lines = [
+    `name = ${JSON.stringify(name)}`,
+    `description = ${JSON.stringify(description)}`
+  ];
+  if (model && model !== 'inherit') {
+    lines.push(`model = ${JSON.stringify(model)}`);
+  }
+  lines.push(`developer_instructions = """\n${escapedBody}"""`);
+  const joined = `${lines.join('\n')}\n`;
+  return eol === '\r\n' ? joined.replace(/\n/g, '\r\n') : joined;
+}
+
+/**
+ * Parses a TOML custom agent definition file (`name`, `description`, optional `model`, `developer_instructions`).
+ * @param {string} content
+ * @returns {Record<string, any>}
+ */
+export function parseAdapterTomlAgent(content) {
+  assertNonEmptyString(content, 'content');
+  const src = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const len = src.length;
+  let pos = 0;
+  const result = {};
+
+  const skipWsAndComments = () => {
+    while (pos < len) {
+      const ch = src[pos];
+      if (ch === ' ' || ch === '\t' || ch === '\n') {
+        pos++;
+      } else if (ch === '#') {
+        while (pos < len && src[pos] !== '\n') pos++;
+      } else {
+        break;
+      }
+    }
+  };
+
+  while (pos < len) {
+    skipWsAndComments();
+    if (pos >= len) break;
+
+    const keyMatch = src.slice(pos).match(/^[A-Za-z0-9_-]+/);
+    if (!keyMatch) {
+      throw new Error(`CRITICAL: Invalid TOML key at offset ${pos} in agent TOML.`);
+    }
+    const key = keyMatch[0];
+    pos += key.length;
+
+    if (FORBIDDEN_FRONTMATTER_KEYS.has(key)) {
+      throw new Error(`CRITICAL: Forbidden prototype key '${key}' in agent TOML.`);
+    }
+    if (Object.hasOwn(result, key)) {
+      throw new Error(`CRITICAL: Duplicate TOML key '${key}' in agent TOML.`);
+    }
+
+    while (pos < len && (src[pos] === ' ' || src[pos] === '\t')) pos++;
+    if (src[pos] !== '=') {
+      throw new Error(`CRITICAL: Expected '=' after TOML key '${key}'.`);
+    }
+    pos++;
+    while (pos < len && (src[pos] === ' ' || src[pos] === '\t')) pos++;
+
+    if (src.startsWith('"""', pos)) {
+      pos += 3;
+      if (src[pos] === '\n') pos++;
+      const chars = [];
+      let closed = false;
+      while (pos < len) {
+        if (src[pos] === '\\') {
+          pos++;
+          if (pos >= len) {
+            throw new Error(`CRITICAL: Unterminated escape in TOML multi-line basic string for '${key}'.`);
+          }
+          if (/^[ \t]*\n/.test(src.slice(pos))) {
+            while (pos < len && (src[pos] === ' ' || src[pos] === '\t' || src[pos] === '\n')) pos++;
+            continue;
+          }
+          const esc = src[pos];
+          if (esc === '"') {
+            chars.push('"');
+            pos++;
+          } else if (esc === '\\') {
+            chars.push('\\');
+            pos++;
+          } else if (esc === 'n') {
+            chars.push('\n');
+            pos++;
+          } else if (esc === 'r') {
+            chars.push('\r');
+            pos++;
+          } else if (esc === 't') {
+            chars.push('\t');
+            pos++;
+          } else if (esc === 'b') {
+            chars.push('\b');
+            pos++;
+          } else if (esc === 'f') {
+            chars.push('\f');
+            pos++;
+          } else if (esc === 'u') {
+            const hex = src.slice(pos + 1, pos + 5);
+            if (!/^[0-9A-Fa-f]{4}$/.test(hex)) {
+              throw new Error(`CRITICAL: Invalid \\u escape in TOML multi-line basic string for '${key}'.`);
+            }
+            chars.push(String.fromCodePoint(parseInt(hex, 16)));
+            pos += 5;
+          } else if (esc === 'U') {
+            const hex = src.slice(pos + 1, pos + 9);
+            if (!/^[0-9A-Fa-f]{8}$/.test(hex)) {
+              throw new Error(`CRITICAL: Invalid \\U escape in TOML multi-line basic string for '${key}'.`);
+            }
+            chars.push(String.fromCodePoint(parseInt(hex, 16)));
+            pos += 9;
+          } else {
+            throw new Error(`CRITICAL: Invalid escape '\\${esc}' in TOML multi-line basic string for '${key}'.`);
+          }
+          continue;
+        }
+        if (src.startsWith('"""', pos)) {
+          let qCount = 0;
+          while (src[pos + qCount] === '"') qCount++;
+          if (qCount > 5) {
+            throw new Error(`CRITICAL: Too many consecutive quotes in TOML multi-line basic string for '${key}'.`);
+          }
+          for (let q = 0; q < qCount - 3; q++) chars.push('"');
+          pos += qCount;
+          closed = true;
+          break;
+        }
+        chars.push(src[pos]);
+        pos++;
+      }
+      if (!closed) {
+        throw new Error(`CRITICAL: Unterminated TOML multi-line basic string for '${key}'.`);
+      }
+      result[key] = chars.join('');
+    } else if (src.startsWith("'''", pos)) {
+      pos += 3;
+      if (src[pos] === '\n') pos++;
+      const closeIdx = src.indexOf("'''", pos);
+      if (closeIdx === -1) {
+        throw new Error(`CRITICAL: Unterminated TOML multi-line literal string for '${key}'.`);
+      }
+      let qCount = 0;
+      while (src[closeIdx + qCount] === "'") qCount++;
+      if (qCount > 5) {
+        throw new Error(`CRITICAL: Too many consecutive single quotes in TOML multi-line literal string for '${key}'.`);
+      }
+      result[key] = src.slice(pos, closeIdx + (qCount - 3));
+      pos = closeIdx + qCount;
+    } else if (src[pos] === '"') {
+      let closeIdx = -1;
+      for (let i = pos + 1; i < len && src[i] !== '\n'; i++) {
+        if (src[i] === '\\') {
+          i++;
+        } else if (src[i] === '"') {
+          closeIdx = i;
+          break;
+        }
+      }
+      if (closeIdx === -1) {
+        throw new Error(`CRITICAL: Unterminated TOML basic string for '${key}'.`);
+      }
+      const quoted = src.slice(pos, closeIdx + 1);
+      try {
+        result[key] = JSON.parse(quoted);
+      } catch (err) {
+        throw new Error(`CRITICAL: Invalid TOML basic string for '${key}': ${err.message}`);
+      }
+      pos = closeIdx + 1;
+    } else if (src[pos] === "'") {
+      const lineEnd = src.indexOf('\n', pos);
+      const searchEnd = lineEnd === -1 ? len : lineEnd;
+      const closeIdx = src.indexOf("'", pos + 1);
+      if (closeIdx === -1 || closeIdx >= searchEnd) {
+        throw new Error(`CRITICAL: Unterminated TOML literal string for '${key}'.`);
+      }
+      result[key] = src.slice(pos + 1, closeIdx);
+      pos = closeIdx + 1;
+    } else {
+      const boolMatch = src.slice(pos).match(/^(true|false)(?=[ \t]*(?:#|\n|$))/);
+      if (!boolMatch) {
+        throw new Error(`CRITICAL: Unsupported or invalid TOML value for key '${key}'.`);
+      }
+      result[key] = boolMatch[1] === 'true';
+      pos += boolMatch[1].length;
+    }
+
+    while (pos < len && (src[pos] === ' ' || src[pos] === '\t')) pos++;
+    if (pos < len && src[pos] === '#') {
+      while (pos < len && src[pos] !== '\n') pos++;
+    }
+    if (pos < len && src[pos] !== '\n') {
+      throw new Error(`CRITICAL: Unexpected trailing characters after TOML key '${key}'.`);
+    }
+    if (pos < len && src[pos] === '\n') pos++;
+  }
+
+  return result;
+}
+
+/**
  * Renders all protocol, reference playbook, and control-plane agent files in memory for a validated harness config.
  * @param {Record<string, any>} config
  * @param {{ templatesDir: string, eol?: '\n'|'\r\n' }} options
@@ -1240,15 +1523,31 @@ export function renderHarnessFiles(config, { templatesDir, eol }) {
     config.targets.agentsDir.replace(/\\/g, '/'),
     ...(config.targets.mirrorAgentsDirs || []).map((d) => d.replace(/\\/g, '/'))
   ];
+  const agentFormat = config.targets.agentFormat || 'md';
 
   for (const spec of AGENT_SPECS) {
     const tmplPath = path.join(templatesDir, spec.templateFile);
     const raw = fs.readFileSync(tmplPath, 'utf8');
     const targetEol = eol || (raw.includes('\r\n') ? '\r\n' : '\n');
-    const content = renderTemplate(raw, context, targetEol);
+    const renderedMd = renderTemplate(raw, context, targetEol);
+    const content =
+      agentFormat === 'toml'
+        ? (() => {
+            const { frontmatter, body } = parseAdapterFrontmatter(renderedMd);
+            return buildTomlAgentContent(
+              {
+                name: frontmatter.name,
+                description: frontmatter.description,
+                model: frontmatter.model,
+                body
+              },
+              targetEol
+            );
+          })()
+        : renderedMd;
     for (const agentDir of allAgentDirs) {
       renderedFiles.push({
-        relativePath: `${agentDir}/${spec.name}.md`,
+        relativePath: resolveAgentRelativePath(config.targets, spec.name, agentDir),
         content,
         kind: 'agent',
         name: spec.name,
@@ -1282,6 +1581,7 @@ export function verifyGeneratedAdapter(config, renderedFiles) {
       config.tools.writeAlt,
       config.tools.shell,
       config.tools.subagent,
+      config.tools.wait,
       config.tools.resume,
       config.tools.manageSubagents,
       config.mcp.wrapperTool,
@@ -1289,6 +1589,7 @@ export function verifyGeneratedAdapter(config, renderedFiles) {
       config.uiTrackerLink
     ].filter((v) => typeof v === 'string' && v.length > 0)
   );
+  const agentFormat = config.targets.agentFormat || 'md';
 
   for (const file of renderedFiles) {
     if (/\{\{[^}]*\}\}/.test(file.content)) {
@@ -1297,10 +1598,48 @@ export function verifyGeneratedAdapter(config, renderedFiles) {
       );
     }
 
+    let signatureTargetText = file.content;
+
     if (file.kind === 'reference') {
       if (!file.content || !file.content.trim()) {
         throw new Error(`CRITICAL: Empty markdown body in '${file.relativePath}' for harness '${config.id}'.`);
       }
+    } else if (file.kind === 'agent' && agentFormat === 'toml') {
+      if (!file.relativePath.endsWith('.toml')) {
+        throw new Error(
+          `CRITICAL: Expected .toml agent path for harness '${config.id}', got '${file.relativePath}'.`
+        );
+      }
+      const tomlAgent = parseAdapterTomlAgent(file.content);
+      assertClosedKeys(tomlAgent, ALLOWED_TOML_AGENT_KEYS, `${file.relativePath} TOML`);
+      if (tomlAgent.name !== file.name) {
+        throw new Error(
+          `CRITICAL: Agent TOML name mismatch in '${file.relativePath}': expected '${file.name}', got '${String(tomlAgent.name)}'.`
+        );
+      }
+      assertNonEmptyString(tomlAgent.description, `${file.relativePath} description`);
+      assertNonEmptyString(
+        tomlAgent.developer_instructions,
+        `${file.relativePath} developer_instructions`
+      );
+      if (/^---\r?\n/.test(tomlAgent.developer_instructions.trimStart())) {
+        throw new Error(
+          `CRITICAL: Raw YAML frontmatter leaked into TOML developer_instructions in '${file.relativePath}'.`
+        );
+      }
+      const expectedModel = file.name === 'provisioner' ? config.models.fast : config.models.inherit;
+      if (expectedModel === 'inherit') {
+        if (tomlAgent.model !== undefined) {
+          throw new Error(
+            `CRITICAL: TOML agent '${file.relativePath}' must omit 'model' when configured as 'inherit'.`
+          );
+        }
+      } else if (tomlAgent.model !== expectedModel) {
+        throw new Error(
+          `CRITICAL: TOML agent '${file.relativePath}' model mismatch: expected '${expectedModel}', got '${String(tomlAgent.model)}'.`
+        );
+      }
+      signatureTargetText = tomlAgent.developer_instructions;
     } else {
       const { frontmatter, body } = parseAdapterFrontmatter(file.content);
       if (!body || !body.trim()) {
@@ -1344,7 +1683,7 @@ export function verifyGeneratedAdapter(config, renderedFiles) {
     // Verify all required inline compact tool signatures exist verbatim
     for (const toolName of file.requiredMcpTools) {
       const sig = COMPACT_TOOL_SIGNATURES[toolName];
-      if (!file.content.includes(toolName) || !file.content.includes(sig)) {
+      if (!signatureTargetText.includes(toolName) || !signatureTargetText.includes(sig)) {
         throw new Error(
           `CRITICAL: Missing or drifted compact signature for '${toolName}' in '${file.relativePath}' (${config.id}).`
         );

@@ -2,24 +2,24 @@
   "id": "codex",
   "displayName": "OpenAI Codex",
   "targets": {
-    "protocolsDir": ".codex/skills",
+    "protocolsDir": ".agents/skills",
     "protocolFormat": "skill",
-    "agentsDir": ".codex/agents"
+    "agentsDir": ".codex/agents",
+    "agentFormat": "toml"
   },
   "models": { "fast": "gpt-5-mini", "inherit": "inherit" },
   "tools": {
-    "read": "read_file",
-    "write": "write_file",
+    "read": "exec_command",
+    "write": "apply_patch",
     "shell": "exec_command",
     "subagent": "spawn_agent",
-    "resume": null
+    "wait": "wait",
+    "resume": "send_input"
   },
   "mcp": {
     "style": "prefixed",
     "serverName": "weavemx_weave",
     "toolPrefix": "mcp__weavemx_weave__"
   },
-  "revision": {
-    "mode": "stateless"
-  }
+  "revision": { "mode": "resume", "handleKey": "id" }
 }

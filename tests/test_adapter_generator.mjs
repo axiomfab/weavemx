@@ -54,10 +54,10 @@ test('Antigravity Parity (#24) - Happy Path: agy adapter output is byte-for-byte
   const repoEol = sampleExisting.includes('\r\n') ? '\r\n' : '\n';
 
   const rendered = renderHarnessFiles(agyConfig, { templatesDir: TEMPLATES_DIR, eol: repoEol });
-  assert.equal(rendered.length, 9);
+  assert.equal(rendered.length, 15);
 
   const checkRes = verifyGeneratedAdapter(agyConfig, rendered);
-  assert.deepEqual(checkRes, { verified: true, harnessId: 'agy', fileCount: 9 });
+  assert.deepEqual(checkRes, { verified: true, harnessId: 'agy', fileCount: 15 });
 
   for (const file of rendered) {
     const absPath = path.join(REPO_ROOT, file.relativePath);
@@ -75,14 +75,32 @@ test('Antigravity Parity (#24) - Happy Path: agy adapter output is byte-for-byte
   assert.equal(driftCheck.harnesses.length, 4);
 });
 
-test('Multi-Platform Contracts (#24) - Happy Path: Claude Code, Codex, and Cursor adapters have valid frontmatter and zero agy leaks', () => {
+test('Multi-Platform Contracts (#24, #51) - Happy Path: Claude Code, Codex, and Cursor adapters bundle weave-authoring references with valid frontmatter and zero agy leaks', () => {
+  const expectedRefs = [
+    'authoring_agent.md',
+    'authoring_orchestrator.md',
+    'authoring_parallelization.md',
+    'authoring_verification.md',
+    'authoring_revision.md',
+    'authoring_ui.md'
+  ];
+
   for (const harnessId of ['claude-code', 'codex', 'cursor']) {
     const [config] = loadHarnessConfigs(HARNESSES_DIR, harnessId);
     const rendered = renderHarnessFiles(config, { templatesDir: TEMPLATES_DIR, eol: '\n' });
-    assert.equal(rendered.length, 7, `${harnessId} must emit 5 protocol files + 2 control-plane agents`);
+    assert.equal(rendered.length, 13, `${harnessId} must emit 5 protocol files + 6 authoring references + 2 control-plane agents`);
 
     const verification = verifyGeneratedAdapter(config, rendered);
     assert.equal(verification.verified, true);
+
+    const authoringDoc = rendered.find((f) => f.kind === 'protocol' && f.name === 'weave-authoring');
+    assert.ok(authoringDoc);
+    const authoringDir = path.posix.dirname(authoringDoc.relativePath);
+    for (const refFile of expectedRefs) {
+      const expectedRefPath = `${authoringDir}/references/${refFile}`;
+      const renderedRef = rendered.find((f) => f.relativePath === expectedRefPath);
+      assert.ok(renderedRef, `Expected ${harnessId} to bundle '${expectedRefPath}' referenced by '${authoringDoc.relativePath}'`);
+    }
 
     for (const file of rendered) {
       assert.doesNotMatch(file.content, /\{\{[^}]*\}\}/, `Unresolved token in ${harnessId}:${file.relativePath}`);

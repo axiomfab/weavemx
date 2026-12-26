@@ -52,11 +52,15 @@ function main() {
   });
 
   const prefix = result.dryRun ? '[dry-run] ' : '';
-  const rules = result.adapterFiles.filter((f) => f.startsWith('.cursor/rules/'));
+  const rules = result.adapterFiles.filter((f) => f.startsWith('.cursor/rules/') && f.endsWith('.mdc'));
+  const refs = result.adapterFiles.filter((f) => f.startsWith('.cursor/rules/references/'));
   const agents = result.adapterFiles.filter((f) => f.startsWith('.cursor/agents/'));
 
   console.log(`${prefix}Installed WeaveMX Cursor adapter into ${result.targetDir.replace(/\\/g, '/')}`);
   console.log(`  Rules  (${rules.length}): ${rules.join(', ')}`);
+  if (refs.length > 0) {
+    console.log(`  Refs   (${refs.length}): ${refs.join(', ')}`);
+  }
   console.log(`  Agents (${agents.length}): ${agents.join(', ')}`);
   console.log(`  MCP    (${result.mcpStatus}): .cursor/mcp.json -> weavemx_weave (${result.mcpServer.args[0]})`);
   console.log('  Tip: Install the weave.md viewer with `cursor --install-extension extensions/vscode-viewer/weavemx-viewer.vsix`');

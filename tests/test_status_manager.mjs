@@ -1209,3 +1209,55 @@ test('Sandbox Guards (Issue #43) - weaveInit(reset: true) refuses orchestrator r
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('YAML Frontmatter Escaping & weaveInit Validation (Issue #47) - round-trips quotes/backslashes, preserves quoted numeric strings, and rejects invalid agent init status or newlines', () => {
+  const fm = {
+    type: 'agent',
+    status: 'initialized',
+    instructions_file: 'C:\\weavemx\\.agent\\agents\\writer "v2".md',
+    inputs: ['Alias "A": C:\\runs\\run_01\\draft.md', '../peer/notes\\1.md'],
+    outputs: ['draft.md'],
+    conversation_id: '12345',
+    updated_at: '2026-12-26T00:00:00.000Z'
+  };
+  const serialized = serializeStatus(fm, 'Body');
+  const { frontmatter: parsed } = parseFrontmatter(serialized);
+  assert.equal(parsed.instructions_file, fm.instructions_file);
+  assert.deepEqual(parsed.inputs, fm.inputs);
+  assert.equal(typeof parsed.conversation_id, 'string');
+  assert.equal(parsed.conversation_id, '12345');
+
+  // Legacy unescaped backslash strings and degenerate single-quote token remain safe
+  const legacyParsed = parseFrontmatter('---\ntype: "agent"\ninstructions_file: "C:\\legacy\\agent.md"\nstatus: "\'"\n---\n');
+  assert.equal(legacyParsed.frontmatter.instructions_file, 'C:\\legacy\\agent.md');
+  assert.equal(legacyParsed.frontmatter.status, "'");
+
+  const tmp = createTempDir();
+  const agentDir = path.join(tmp, 'agent_47');
+
+  // Invalid initial agent status (unknown lifecycle state or stage prefix) is rejected
+  assert.throws(
+    () => statusInit(agentDir, 'agent', 'invalid_custom_status'),
+    /CRITICAL: Invalid status state 'invalid_custom_status'/
+  );
+  assert.throws(
+    () => statusInit(agentDir, 'agent', 'stage01_setup/in_progress'),
+    /CRITICAL: Agent weave\.md status .* must not carry a stage prefix/
+  );
+
+  // Newlines in instructions_file, inputs, outputs, or status are rejected
+  assert.throws(
+    () => statusInit(agentDir, 'agent', 'initialized', '.agent/agents/a.md\nconversation_id: "hijack"'),
+    /CRITICAL: instructions_file must not contain newlines/
+  );
+  assert.throws(
+    () => statusInit(agentDir, 'agent', 'initialized', null, ['../a.md\nstatus: "completed"']),
+    /CRITICAL: Input path entries must not contain newlines/
+  );
+  assert.throws(
+    () => statusInit(agentDir, 'agent', 'initialized', null, null, ['out.md\nstatus: "completed"']),
+    /CRITICAL: Output path entries must not contain newlines/
+  );
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

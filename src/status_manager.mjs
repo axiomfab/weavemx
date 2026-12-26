@@ -110,7 +110,11 @@ function validateInputsArray(inputs) {
     if (typeof item !== 'string' || !item.trim()) {
       throw new TypeError('CRITICAL: Each entry in inputs must be a non-empty string.');
     }
-    normalized.push(item.trim());
+    const trimmed = item.trim();
+    if (/[\r\n]/.test(trimmed)) {
+      throw new TypeError('CRITICAL: Input path entries must not contain newlines.');
+    }
+    normalized.push(trimmed);
   }
   return normalized;
 }
@@ -290,9 +294,17 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
   if (typeof resolvedStatus !== 'string' || !resolvedStatus) {
     throw new TypeError('CRITICAL: Initial status must be a non-empty string.');
   }
+  if (/[\r\n]/.test(resolvedStatus)) {
+    throw new TypeError('CRITICAL: Initial status must not contain newlines.');
+  }
+  let normalizedInstructions = null;
   if (resolvedInstructions !== null && resolvedInstructions !== undefined) {
     if (typeof resolvedInstructions !== 'string' || !resolvedInstructions.trim()) {
       throw new TypeError('CRITICAL: instructions_file must be a non-empty string.');
+    }
+    normalizedInstructions = resolvedInstructions.trim();
+    if (/[\r\n]/.test(normalizedInstructions)) {
+      throw new TypeError('CRITICAL: instructions_file must not contain newlines.');
     }
   }
   const validatedInputs = validateInputsArray(resolvedInputs);
@@ -303,6 +315,8 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
 
   if (resolvedType === 'orchestrator') {
     assertStatusMatchesTarget(resolvedDir, 'orchestrator', resolvedStatus);
+  } else if (resolvedStatus !== 'initialized') {
+    assertStatusMatchesTarget(resolvedDir, 'agent', resolvedStatus);
   }
 
   if (resolvedReset) {
@@ -317,7 +331,7 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
   const frontmatter = {
     type: resolvedType,
     status: resolvedStatus,
-    ...(resolvedInstructions ? { instructions_file: resolvedInstructions } : {}),
+    ...(normalizedInstructions ? { instructions_file: normalizedInstructions } : {}),
     ...(validatedInputs !== null ? { inputs: validatedInputs } : {}),
     outputs: validatedOutputs !== null ? validatedOutputs : [],
     ...(validatedConversationId !== null ? { conversation_id: validatedConversationId } : {}),

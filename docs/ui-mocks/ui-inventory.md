@@ -1,33 +1,33 @@
 # WeaveMX Sidecar UI Inventory (`sidecars/panel/`)
 
 > **Scope:** Complete audit of every screen, header control, stepper state, stage section, group/agent card, expandable drawer, deliverable/media preview, badge, tooltip, and empty/loading/error state in `sidecars/panel/`.
-> **Ground Truth Source:** Every visual below is an **actual screenshot** — either the pre-Issue-27 repo capture ([docs/ui-mocks/inventory-baseline-kidswiki.png](docs/ui-mocks/inventory-baseline-kidswiki.png)) or a live browser render of [docs/ui-mocks/inventory.html](docs/ui-mocks/inventory.html), which executes the **unmodified pre-Issue-27 `sidecars/panel/` JS modules** (`header_bar.js`, `runtime_tracker.js`, `agent_panel.js`, `stage_panel.js`, `app.js` stepper) with the pre-Issue-27 `styles.css`.
+> **Ground Truth Source:** Every visual below is an **actual screenshot** — either the pre-Issue-27 repo capture ([inventory-baseline-kidswiki.png](./inventory-baseline-kidswiki.png)) or a live browser render of [inventory.html](./inventory.html), which executes the **unmodified pre-Issue-27 `sidecars/panel/` JS modules** (`header_bar.js`, `runtime_tracker.js`, `agent_panel.js`, `stage_panel.js`, `app.js` stepper) with the pre-Issue-27 `styles.css`.
 
 ---
 
 ## Visual Baseline (Actual Code Renders)
 
 ### 1. Main Pipeline View (Pre-Update Baseline)
-![Current WeaveMX UI — Main View](docs/ui-mocks/inventory-baseline-kidswiki.png)
+![Current WeaveMX UI — Main View](./inventory-baseline-kidswiki.png)
 
 ### 2. Header Variants (Worktree Badge, Raw Markdown Button, Empty Runs) & All 6 Stepper Dot States
-*(Actual browser render of unmodified `header_bar.js` + `app.js` + `styles.css` in [docs/ui-mocks/inventory.html](docs/ui-mocks/inventory.html))*
-![Current Header Variants and All 6 Stepper Dot States](docs/ui-mocks/inventory-header-stepper.png)
+*(Actual browser render of unmodified `header_bar.js` + `app.js` + `styles.css` in [inventory.html](./inventory.html))*
+![Current Header Variants and All 6 Stepper Dot States](./inventory-header-stepper.png)
 
 ### 3. Expanded Deliverable/Media Drawer, Nested Group Card & All 6 Status Badges
 *(Actual browser render of unmodified `agent_panel.js` + `styles.css`)*
-![Current Expanded Deliverable Drawer and Nested Group Card](docs/ui-mocks/inventory-drawers-groups.png)
+![Current Expanded Deliverable Drawer and Nested Group Card](./inventory-drawers-groups.png)
 
 ### 4. Expanded Updates/Frontmatter Drawer, Empty State & `StagePanel` (`stage_panel.js`)
 *(Actual browser render of unmodified `agent_panel.js` + `runtime_tracker.js` + `stage_panel.js` + `styles.css`)*
-![Current Frontmatter/Log Drawer, Empty State, and StagePanel](docs/ui-mocks/inventory-frontmatter-stagepanel.png)
+![Current Frontmatter/Log Drawer, Empty State, and StagePanel](./inventory-frontmatter-stagepanel.png)
 
 ---
 
 ## Summary of Minor Styling Issues to Address (Zero Functional Redesign)
 
 1. **Hardcoded theme colors override Antigravity host CSS variables:** `styles.css` (`L66-L162`) hardcodes `--agy-bg: #131316` / `#f8fafc` inside `[data-theme="dark"]` and `[data-theme="light"]` and relies on ~120 lines of `[data-theme="light"] .text-slate-* !important` overrides instead of binding directly to `agy` host CSS variables (`--background`, `--foreground`, `--card`, `--card-border`, `--border`, `--primary`, etc.) and listening for `theme-change` messages.
-2. **Loud neon glow & full-badge blinking on active states:** `.stage-dot-*` uses `0 0 10px`–`14px` neon `box-shadow` blurs, and `.vivid-pulse` (`in progress: ...`) flashes solid `#f59e0b` with black bold text (visible in `assets/weavemx_ui_kidswiki.png`), clashing with the restrained translucent `completed` / `awaiting review` / `waiting` / `blocked` badges.
+2. **Loud neon glow & full-badge blinking on active states:** `.stage-dot-*` uses `0 0 10px`–`14px` neon `box-shadow` blurs, and `.vivid-pulse` (`in progress: ...`) flashes solid `#f59e0b` with black bold text (visible in `../../assets/weavemx_ui_kidswiki.png`), clashing with the restrained translucent `completed` / `awaiting review` / `waiting` / `blocked` badges.
 3. **3 residual raw Unicode glyphs in `agent_panel.js`:** While 11 crisp SVG icons already exist across `header_bar.js`, `agent_panel.js`, and `runtime_tracker.js`, `agent_panel.js` still outputs raw Unicode characters in multi-output dividers (`L176`), copy feedback (`L327`), and `View Updates &darr;` (`L203`).
 
 ---

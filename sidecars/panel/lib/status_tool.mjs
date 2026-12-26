@@ -1,83 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseFrontmatter, serializeStatus } from '../../../src/frontmatter.mjs';
 import { checkAgentInputs, resolveAgentOutputs, isPathWithinRoot } from './input_verifier.mjs';
 
 const FORBIDDEN_FM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_FM_KEY_REGEX = /^[A-Za-z0-9_-]+$/;
-
-function parseScalarValue(raw) {
-  const val = raw.trim();
-  if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
-    try {
-      return JSON.parse(val);
-    } catch {
-      return val.slice(1, -1);
-    }
-  }
-  if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
-    return val.slice(1, -1).replace(/''/g, "'");
-  }
-  if (val === 'true') return true;
-  if (val === 'false') return false;
-  if (val === 'null' || val === '~') return null;
-  if (val === '[]') return [];
-  if (!isNaN(Number(val)) && val !== '') return Number(val);
-  return val;
-}
-
-function parseFrontmatter(content) {
-  if (typeof content !== 'string') throw new TypeError('CRITICAL: content must be a string to parse frontmatter');
-  const clean = content.replace(/^\uFEFF/, '').trimStart();
-  const match = clean.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { frontmatter: {}, body: clean };
-  const frontmatter = {};
-  let currentListKey = null;
-  for (const line of match[1].split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    if (currentListKey && trimmed.startsWith('-')) {
-      frontmatter[currentListKey].push(String(parseScalarValue(trimmed.slice(1))));
-      continue;
-    }
-    currentListKey = null;
-    const colonIdx = trimmed.indexOf(':');
-    if (colonIdx === -1) continue;
-    const key = trimmed.slice(0, colonIdx).trim();
-    if (!SAFE_FM_KEY_REGEX.test(key) || FORBIDDEN_FM_KEYS.has(key)) continue;
-    const rawVal = trimmed.slice(colonIdx + 1).trim();
-    if (rawVal === '') {
-      frontmatter[key] = [];
-      currentListKey = key;
-    } else {
-      frontmatter[key] = parseScalarValue(rawVal);
-    }
-  }
-  return { frontmatter, body: match[2] || '' };
-}
-
-function serializeFrontmatter(frontmatter, body) {
-  if (!frontmatter || typeof frontmatter !== 'object') throw new TypeError('CRITICAL: frontmatter must be a valid object');
-  const lines = ['---'];
-  for (const [key, val] of Object.entries(frontmatter)) {
-    if (val === undefined) continue;
-    if (!SAFE_FM_KEY_REGEX.test(key) || FORBIDDEN_FM_KEYS.has(key)) {
-      throw new Error(`CRITICAL: Invalid frontmatter key '${key}'`);
-    }
-    if (val === null) {
-      lines.push(`${key}: null`);
-    } else if (Array.isArray(val)) {
-      if (val.length === 0) lines.push(`${key}: []`);
-      else {
-        lines.push(`${key}:`);
-        for (const item of val) lines.push(`  - ${JSON.stringify(String(item))}`);
-      }
-    } else {
-      lines.push(typeof val === 'string' ? `${key}: ${JSON.stringify(val)}` : `${key}: ${val}`);
-    }
-  }
-  lines.push('---');
-  return body ? `${lines.join('\n')}\n\n${body.trim()}\n` : `${lines.join('\n')}\n`;
-}
 
 export function executeStatusUpdate(params, workspaceRoot) {
   if (!params || typeof params !== 'object') throw new TypeError('CRITICAL: params must be a non-null object');
@@ -152,7 +79,7 @@ export function executeStatusUpdate(params, workspaceRoot) {
     finalBody = currentBody ? `${currentBody}\n\n${newEntry}` : newEntry;
   }
 
-  fs.writeFileSync(filePath, serializeFrontmatter(currentFm, finalBody), 'utf-8');
+  fs.writeFileSync(filePath, serializeStatus(currentFm, finalBody, { allowExtraKeys: true }), 'utf-8');
   return { filePath, frontmatter: currentFm, body: finalBody };
 }
 

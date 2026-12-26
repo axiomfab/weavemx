@@ -11,6 +11,7 @@ import {
   validateHarnessConfig,
   renderTemplate,
   parseAdapterFrontmatter,
+  parseAdapterTomlAgent,
   renderHarnessFiles,
   verifyGeneratedAdapter,
   loadHarnessConfigs,
@@ -141,12 +142,14 @@ test('Multi-Platform Contracts (#24, #51) - Happy Path: Claude Code, Codex, and 
     }
 
     if (harnessId === 'codex') {
-      const stageOrch = rendered.find((f) => f.relativePath === '.codex/agents/stage_orchestrator.md');
+      const stageOrch = rendered.find((f) => f.relativePath === '.codex/agents/stage_orchestrator.toml');
       assert.ok(stageOrch);
-      const { frontmatter, body } = parseAdapterFrontmatter(stageOrch.content);
-      assert.equal(frontmatter.model, 'inherit');
-      assert.ok(frontmatter.tools.includes('spawn_agent'));
-      assert.match(body, /Stateless Disk-Backed Re-Dispatch via `spawn_agent`/);
+      const parsedToml = parseAdapterTomlAgent(stageOrch.content);
+      assert.equal(parsedToml.name, 'stage_orchestrator');
+      assert.equal(parsedToml.model, undefined, 'inherit model is omitted in Codex TOML');
+      assert.match(parsedToml.developer_instructions, /`spawn_agent`/);
+      assert.match(parsedToml.developer_instructions, /`wait`/);
+      assert.match(parsedToml.developer_instructions, /`send_input`/);
     }
 
     if (harnessId === 'cursor') {
@@ -232,7 +235,11 @@ test('CLI Execution (#24) - Happy & Failure Paths: scripts/build-adapters.mjs su
       true
     );
     assert.equal(
-      fs.existsSync(path.join(multiOutDir, 'codex', '.codex', 'skills', 'weave-agent', 'SKILL.md')),
+      fs.existsSync(path.join(multiOutDir, 'codex', '.agents', 'skills', 'weave-agent', 'SKILL.md')),
+      true
+    );
+    assert.equal(
+      fs.existsSync(path.join(multiOutDir, 'codex', '.codex', 'agents', 'provisioner.toml')),
       true
     );
 
@@ -530,4 +537,35 @@ test('parseAdapterFrontmatter Security & YAML 1.2 Guards (#64) - Rejects __proto
     /CRITICAL: Invalid trailing characters after double-quoted YAML scalar/
   );
 });
+
+test('OpenAI Codex Adapter Alignment (#65) - emits .agents/skills, TOML agents, exec_command/apply_patch, and spawn_agent + wait + send_input', () => {
+  const [codexConfig] = loadHarnessConfigs(HARNESSES_DIR, 'codex');
+  assert.equal(codexConfig.targets.protocolsDir, '.agents/skills');
+  assert.equal(codexConfig.targets.agentFormat, 'toml');
+  assert.equal(codexConfig.tools.read, 'exec_command');
+  assert.equal(codexConfig.tools.write, 'apply_patch');
+  assert.equal(codexConfig.tools.subagent, 'spawn_agent');
+  assert.equal(codexConfig.tools.wait, 'wait');
+  assert.equal(codexConfig.tools.resume, 'send_input');
+
+  const rendered = renderHarnessFiles(codexConfig, { templatesDir: TEMPLATES_DIR, eol: '\n' });
+  for (const file of rendered) {
+    assert.equal(file.content.includes('read_file'), false, `Unexpected read_file in ${file.relativePath}`);
+    assert.equal(file.content.includes('write_file'), false, `Unexpected write_file in ${file.relativePath}`);
+  }
+
+  const provisioner = rendered.find((f) => f.relativePath === '.codex/agents/provisioner.toml');
+  assert.ok(provisioner);
+  const provToml = parseAdapterTomlAgent(provisioner.content);
+  assert.equal(provToml.name, 'provisioner');
+  assert.equal(provToml.model, 'gpt-5-mini');
+  assert.match(provToml.developer_instructions, /`exec_command`/);
+
+  const orchSkill = rendered.find((f) => f.relativePath === '.agents/skills/weave-orchestrator/SKILL.md');
+  assert.ok(orchSkill);
+  assert.match(orchSkill.content, /`spawn_agent`/);
+  assert.match(orchSkill.content, /`wait`/);
+  assert.match(orchSkill.content, /`send_input`/);
+});
+
 

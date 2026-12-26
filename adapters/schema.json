@@ -39,6 +39,11 @@
           "type": "string",
           "description": "Relative directory for control-plane subagent definitions (provisioner, stage_orchestrator)."
         },
+        "agentFormat": {
+          "type": "string",
+          "enum": ["md", "toml"],
+          "description": "Control-plane agent output format ('md' -> <name>.md with YAML frontmatter, 'toml' -> <name>.toml with developer_instructions; defaults to 'md')."
+        },
         "mirrorAgentsDirs": {
           "type": "array",
           "items": { "type": "string" },
@@ -71,6 +76,7 @@
         "shell": { "type": "string", "minLength": 1 },
         "shellNote": { "type": "string" },
         "subagent": { "type": "string", "minLength": 1 },
+        "wait": { "type": ["string", "null"] },
         "resume": { "type": ["string", "null"] },
         "manageSubagents": { "type": ["string", "null"] }
       }

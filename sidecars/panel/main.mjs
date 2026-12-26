@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import { buildSidecarIndexHtml, resolveHostTheme } from './lib/host_theme.mjs';
 import { getMediaMimeType, isPathWithinRoot, resolveSafeMediaPath } from './lib/input_verifier.mjs';
-import { evaluatePipelineStages, getActiveShowDir, getAllShowDirs, resolveEffectiveWorkspace } from './lib/pipeline.mjs';
+import { evaluatePipelineStages, getActiveShowDir, getAllShowDirs, resolveEffectiveWorkspace, resolveSafeWorkspaceRoot } from './lib/pipeline.mjs';
 import { executeStatusUpdate, readStageAgents, readAllStagesAgents } from './lib/status_tool.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -23,18 +23,11 @@ app.page('/trackers/agent_panel.js', () => readLocal('trackers/agent_panel.js'))
 app.page('/trackers/stage_panel.js', () => readLocal('trackers/stage_panel.js'));
 app.page('/trackers/concept_tracker.js', () => readLocal('trackers/concept_tracker.js'));
 app.page('/trackers/generic_tracker.js', () => readLocal('trackers/generic_tracker.js'));
+app.api('/tailwind.css', () => new Response(readLocal('tailwind.css'), { contentType: 'text/css' }), 'GET');
 app.api('/styles.css', () => new Response(readLocal('styles.css'), { contentType: 'text/css' }), 'GET');
 
 function resolveWorkspace(data) {
-  let ws = DEFAULT_WORKSPACE;
-  if (data && data.workspaceUri) {
-    try {
-      ws = fileURLToPath(data.workspaceUri);
-    } catch {
-      // keep fallback
-    }
-  }
-  return ws;
+  return resolveSafeWorkspaceRoot(DEFAULT_WORKSPACE, data?.workspaceUri);
 }
 
 function resolveContextDir(ws, data) {

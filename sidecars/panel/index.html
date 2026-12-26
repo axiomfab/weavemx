@@ -39,7 +39,13 @@
               }
               if (root.style && typeof root.style.setProperty === 'function') {
                 Object.keys(msg.cssVariables).forEach(function(k) {
-                  if (/^--[a-z0-9-]+$/i.test(k)) root.style.setProperty(k, String(msg.cssVariables[k]));
+                  const val = msg.cssVariables[k];
+                  if (/^--[a-z0-9-]+$/i.test(k) && val !== undefined && val !== null) {
+                    const strVal = String(val).trim();
+                    if (strVal && !/[{};<>]|url\s*\(/i.test(strVal)) {
+                      root.style.setProperty(k, strVal);
+                    }
+                  }
                 });
               }
             } else if (next && seedEl && window.__WEAVEMX_HOST_THEME__ && window.__WEAVEMX_HOST_THEME__.mode && window.__WEAVEMX_HOST_THEME__.mode !== next) {
@@ -57,7 +63,7 @@
     })();
   </script>
   <script src="/preload.js"></script>
-  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <link rel="stylesheet" href="tailwind.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body class="min-h-screen select-none">

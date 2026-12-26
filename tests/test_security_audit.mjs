@@ -6,9 +6,11 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { isPathWithinRoot, resolveSafeMediaPath } from '../sidecars/panel/lib/input_verifier.mjs';
-import { executeStatusUpdate } from '../sidecars/panel/lib/status_tool.mjs';
-import { buildSidecarIndexHtml, resolveHostTheme } from '../sidecars/panel/lib/host_theme.mjs';
+import { executeStatusUpdate, readStageAgents } from '../sidecars/panel/lib/status_tool.mjs';
+import { buildSidecarIndexHtml, resolveHostTheme, serializeHostCssVariables } from '../sidecars/panel/lib/host_theme.mjs';
+import { resolveSafeWorkspaceRoot } from '../sidecars/panel/lib/pipeline.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -211,8 +213,69 @@ test('Sidecar Security (#41) - buildSidecarIndexHtml injects nonce-protected Con
   const hostTheme = resolveHostTheme({ userSettings: { themeMode: 'dark' } }, null);
   const rendered = buildSidecarIndexHtml(rawIndex, hostTheme, 'abcdef0123456789abcdef0123456789');
 
-  assert.match(rendered, /<meta http-equiv="Content-Security-Policy" content="[^"]*script-src 'self'[^']*'nonce-abcdef0123456789abcdef0123456789';"/);
+  assert.match(rendered, /<meta http-equiv="Content-Security-Policy" content="[^"]*script-src 'self' 'nonce-abcdef0123456789abcdef0123456789';"/);
+  assert.doesNotMatch(rendered, /gstatic\.com/);
+  assert.match(rendered, /<link rel="stylesheet" href="tailwind\.css">/);
   assert.match(rendered, /<script id="agy-host-theme-meta" nonce="abcdef0123456789abcdef0123456789">/);
   assert.match(rendered, /<script nonce="abcdef0123456789abcdef0123456789">\s*\(function\(\)/);
   assert.throws(() => buildSidecarIndexHtml(''), /CRITICAL: rawHtml must be a non-empty HTML string/);
+});
+
+test('Sidecar Security (#44) - resolveSafeWorkspaceRoot rejects root/unmarked directories, status_tool preserves conversation_id & escapes YAML, and CSS sanitizers block url()', () => {
+  const tmpParent = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-issue44-'));
+  const defaultWs = path.join(tmpParent, 'default_ws');
+  const validExtWs = path.join(tmpParent, 'valid_ext_ws');
+  const unmarkedDir = path.join(tmpParent, 'unmarked_random_dir');
+  fs.mkdirSync(path.join(defaultWs, 'runs'), { recursive: true });
+  fs.mkdirSync(path.join(validExtWs, 'runs'), { recursive: true });
+  fs.mkdirSync(unmarkedDir, { recursive: true });
+
+  try {
+    const fsRoot = path.parse(defaultWs).root;
+    assert.equal(resolveSafeWorkspaceRoot(defaultWs, pathToFileURL(fsRoot).href), path.resolve(defaultWs));
+    assert.equal(resolveSafeWorkspaceRoot(defaultWs, pathToFileURL(unmarkedDir).href), path.resolve(defaultWs));
+    assert.equal(resolveSafeWorkspaceRoot(defaultWs, pathToFileURL(validExtWs).href), path.resolve(validExtWs));
+
+    // Preserves conversation_id, escapes quotes in strings, and blocks injected metadata keys
+    const uuid = '11111111-2222-4333-8444-555555555555';
+    executeStatusUpdate(
+      {
+        show: 'run_44',
+        stage: 'stage01_init',
+        agent: 'writer',
+        status: 'in_progress',
+        metadata: { conversation_id: uuid, note: 'quote "here" safe' }
+      },
+      defaultWs
+    );
+    const second = executeStatusUpdate(
+      { show: 'run_44', stage: 'stage01_init', agent: 'writer', status: 'completed', content: 'Done' },
+      defaultWs
+    );
+    assert.equal(second.frontmatter.conversation_id, uuid);
+    assert.equal(second.frontmatter.note, 'quote "here" safe');
+
+    const agents = readStageAgents('run_44', 'stage01_init', defaultWs);
+    assert.equal(agents.writer.frontmatter.conversation_id, uuid);
+    assert.equal(agents.writer.frontmatter.note, 'quote "here" safe');
+
+    assert.throws(
+      () => executeStatusUpdate({ show: 'run_44', stage: 'stage01_init', agent: 'writer', metadata: { 'bad\nkey': 'x' } }, defaultWs),
+      /CRITICAL: Invalid metadata key/
+    );
+    assert.throws(
+      () => executeStatusUpdate({ show: 'run_44', stage: 'stage01_init', agent: 'writer', status: 'in_progress\ninjected: 1' }, defaultWs),
+      /CRITICAL: status must not contain newlines/
+    );
+
+    // Rejects url(...) in CSS variables
+    const serializedCss = serializeHostCssVariables({
+      '--background': '#131316',
+      '--leak': 'url(https://attacker.invalid/leak)'
+    });
+    assert.match(serializedCss, /--background: #131316;/);
+    assert.doesNotMatch(serializedCss, /--leak/);
+  } finally {
+    fs.rmSync(tmpParent, { recursive: true, force: true });
+  }
 });

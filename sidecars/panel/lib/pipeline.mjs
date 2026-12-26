@@ -1,8 +1,63 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { STAGE_DIR_REGEX } from '../../../src/status_grammar.mjs';
+import { isPathWithinRoot } from '../../../src/path_resolver.mjs';
 
 export { STAGE_DIR_REGEX };
+
+const WORKSPACE_ROOT_MARKERS = Object.freeze([
+  'runs',
+  'output',
+  '.git',
+  '.agent',
+  '.agents',
+  '.cursor',
+  '.claude',
+  '.codex',
+  'orchestrator.md',
+  'package.json'
+]);
+
+/**
+ * Safely resolves an optional `workspaceUri` (`file://...`) from sidecar HTTP requests,
+ * rejecting filesystem roots, non-existent/non-directory targets, and directories that
+ * neither lie within `defaultWorkspace` nor contain any recognized project/WeaveMX root marker.
+ * @param {string} defaultWorkspace
+ * @param {unknown} workspaceUri
+ * @returns {string}
+ */
+export function resolveSafeWorkspaceRoot(defaultWorkspace, workspaceUri) {
+  if (!defaultWorkspace || typeof defaultWorkspace !== 'string') {
+    throw new TypeError('CRITICAL: defaultWorkspace must be a non-empty string');
+  }
+  const fallback = resolvePath(defaultWorkspace);
+  if (typeof workspaceUri !== 'string' || !workspaceUri.trim()) {
+    return fallback;
+  }
+  let candidate = null;
+  try {
+    candidate = resolvePath(fileURLToPath(workspaceUri.trim()));
+  } catch {
+    return fallback;
+  }
+  if (candidate === parsePath(candidate).root) {
+    return fallback;
+  }
+  if (!existsSync(candidate)) {
+    return fallback;
+  }
+  try {
+    if (!statSync(candidate).isDirectory()) return fallback;
+  } catch {
+    return fallback;
+  }
+  if (isPathWithinRoot(candidate, fallback, true)) {
+    return candidate;
+  }
+  const hasWorkspaceMarker = WORKSPACE_ROOT_MARKERS.some((marker) => existsSync(join(candidate, marker)));
+  return hasWorkspaceMarker ? candidate : fallback;
+}
 
 /** Loose stage-number extractor for a single stage segment (`stage01_setup`, `stage2_concept`, `stage_01`). */
 const STAGE_SEGMENT_NUM_REGEX = /^stage[_-]?0*(\d+)(?:[_-]|$)/i;

@@ -449,4 +449,135 @@ test('HeaderBar Component Unit Tests', async (t) => {
     assert.match(css, /\.agy-header-left\s*\{[^}]*flex-wrap:\s*nowrap;/);
     assert.match(css, /\.agy-worktree-name\s*\{[^}]*text-overflow:\s*ellipsis;/);
   });
+
+  await t.test('Issue #79: mountedContainers prunes detached DOM containers (isConnected === false) during theme sync and render', () => {
+    const IsolatedHeaderBar = loadHeaderBar();
+    const rootEl = createMockRootEl('dark');
+    const mountedA = createMockContainer();
+    const mountedB = createMockContainer();
+    mountedA.container.isConnected = true;
+    mountedB.container.isConnected = true;
+
+    IsolatedHeaderBar.render(mountedA.container, { shows: [], theme: 'dark', rootEl });
+    IsolatedHeaderBar.render(mountedB.container, { shows: [], theme: 'dark', rootEl });
+
+    // Detach container A and verify handleThemeMessage prunes it instead of updating or retaining it
+    mountedA.container.isConnected = false;
+    let queryCountAfterDetachA = 0;
+    const origQueryA = mountedA.container.querySelector.bind(mountedA.container);
+    mountedA.container.querySelector = (sel) => {
+      queryCountAfterDetachA += 1;
+      return origQueryA(sel);
+    };
+
+    IsolatedHeaderBar.handleThemeMessage({ data: { type: 'theme-change', theme: 'light' } }, { rootEl });
+    assert.equal(queryCountAfterDetachA, 0, 'Detached container A must not be queried on theme-change');
+    assert.equal(mountedB.themeBtn.getAttribute('data-theme-state'), 'light');
+
+    // Even if isConnected flips back to true without re-rendering, A was already deleted from mountedContainers
+    mountedA.container.isConnected = true;
+    IsolatedHeaderBar.handleThemeMessage({ data: { type: 'theme-change', theme: 'dark' } }, { rootEl });
+    assert.equal(queryCountAfterDetachA, 0, 'Pruned container A must not remain in mountedContainers');
+    assert.equal(mountedB.themeBtn.getAttribute('data-theme-state'), 'dark');
+
+    // Also verify render() prunes detached containers from mountedContainers
+    mountedB.container.isConnected = false;
+    let queryCountAfterDetachB = 0;
+    const origQueryB = mountedB.container.querySelector.bind(mountedB.container);
+    mountedB.container.querySelector = (sel) => {
+      queryCountAfterDetachB += 1;
+      return origQueryB(sel);
+    };
+    const mountedC = createMockContainer();
+    mountedC.container.isConnected = true;
+    IsolatedHeaderBar.render(mountedC.container, { shows: [], theme: 'dark', rootEl });
+
+    mountedB.container.isConnected = true;
+    IsolatedHeaderBar.handleThemeMessage({ data: { type: 'theme-change', theme: 'light' } }, { rootEl });
+    assert.equal(queryCountAfterDetachB, 0, 'Container B detached before render(C) must have been pruned by render()');
+    assert.equal(mountedC.themeBtn.getAttribute('data-theme-state'), 'light');
+  });
+
+  await t.test('Issue #79: <optgroup> marks availableItems[0] worktree run selected when activePath is null so <select> and #worktree-badge never desync', () => {
+    const { container, showSelect, badgeRoot } = createMockContainer();
+    const shows = [
+      {
+        path: '/ws/.weavemx/worktrees/feat-alpha/runs/run_wt',
+        displayPath: 'runs/run_wt',
+        isWorktree: true,
+        worktree: 'feat-alpha'
+      },
+      {
+        path: '/ws/runs/run_main',
+        displayPath: 'runs/run_main',
+        isWorktree: false,
+        worktree: null
+      }
+    ];
+
+    HeaderBar.render(container, {
+      shows,
+      activePath: null
+    });
+
+    // Main Workspace optgroup renders first, Worktree optgroup renders second,
+    // AND availableItems[0] (the worktree run) is explicitly marked selected to match #worktree-badge
+    assert.match(showSelect.innerHTML, /<optgroup label="Main Workspace"><option value="\/ws\/runs\/run_main"\s*>runs\/run_main<\/option><\/optgroup>/);
+    assert.match(showSelect.innerHTML, /<optgroup label="Worktree: feat-alpha"><option value="\/ws\/\.weavemx\/worktrees\/feat-alpha\/runs\/run_wt" selected>runs\/run_wt<\/option><\/optgroup>/);
+    assert.equal(showSelect.value, '/ws/.weavemx/worktrees/feat-alpha/runs/run_wt');
+    assert.match(badgeRoot.innerHTML, /id="worktree-badge"/);
+    assert.match(badgeRoot.innerHTML, /feat-alpha/);
+  });
+
+  await t.test('Issue #79: prefers exact path equality before case-insensitive fallback so case-distinct POSIX paths do not collide', () => {
+    const { container, showSelect, badgeRoot } = createMockContainer();
+    const posixShows = [
+      {
+        path: '/workspace/runs/Experiment',
+        displayPath: 'runs/Experiment',
+        isWorktree: true,
+        worktree: 'wt-upper'
+      },
+      {
+        path: '/workspace/runs/experiment',
+        displayPath: 'runs/experiment',
+        isWorktree: false,
+        worktree: null
+      }
+    ];
+
+    // Select lowercase '/workspace/runs/experiment': must NOT match uppercase '/workspace/runs/Experiment'
+    HeaderBar.render(container, {
+      shows: posixShows,
+      activePath: '/workspace/runs/experiment'
+    });
+    assert.match(showSelect.innerHTML, /value="\/workspace\/runs\/experiment" selected/);
+    assert.doesNotMatch(showSelect.innerHTML, /value="\/workspace\/runs\/Experiment" selected/);
+    assert.equal(showSelect.value, '/workspace/runs/experiment');
+    assert.equal(badgeRoot.innerHTML, '', 'Lowercase non-worktree run must not inherit uppercase worktree badge');
+
+    // Select uppercase '/workspace/runs/Experiment': must select only uppercase and show wt-upper badge
+    HeaderBar.render(container, {
+      shows: posixShows,
+      activePath: '/workspace/runs/Experiment'
+    });
+    assert.match(showSelect.innerHTML, /value="\/workspace\/runs\/Experiment" selected/);
+    assert.doesNotMatch(showSelect.innerHTML, /value="\/workspace\/runs\/experiment" selected/);
+    assert.equal(showSelect.value, '/workspace/runs/Experiment');
+    assert.match(badgeRoot.innerHTML, /wt-upper/);
+
+    // Case-insensitive + backslash fallback still works on Windows-style paths when no exact match exists
+    const winShows = [
+      { path: 'c:/ws/runs/Show_One', displayPath: 'runs\\Show_One' },
+      { path: 'c:/ws/runs/Show_Two', displayPath: 'runs\\Show_Two' }
+    ];
+    HeaderBar.render(container, {
+      shows: winShows,
+      activePath: 'C:\\WS\\RUNS\\show_two'
+    });
+    assert.match(showSelect.innerHTML, /value="c:\/ws\/runs\/Show_Two" selected/);
+    assert.doesNotMatch(showSelect.innerHTML, /value="c:\/ws\/runs\/Show_One" selected/);
+    assert.equal(showSelect.value, 'c:/ws/runs/Show_Two');
+  });
 });
+

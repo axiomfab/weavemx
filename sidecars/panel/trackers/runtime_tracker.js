@@ -28,7 +28,7 @@
       return { seconds: 0, isRunning: false, formatted: '0s' };
     }
 
-    const regex = /-\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z):(?:\s+.*?\(`([^`]+)`\)|(?:\s*`([^`]+)`))/g;
+    const regex = /-\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z):(?:\s*`([^`]+)`|\s+.*?\(`([^`]+)`\))/g;
     const entries = [];
     let match;
     while ((match = regex.exec(body)) !== null) {
@@ -170,7 +170,7 @@
     let isRunning = false;
     let minStartMs = Infinity;
 
-    const regex = /-\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z):(?:\s+.*?\(`([^`]+)`\)|(?:\s*`([^`]+)`))/g;
+    const regex = /-\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z):(?:\s*`([^`]+)`|\s+.*?\(`([^`]+)`\))/g;
 
     for (const ag of agents) {
       const body = ag.body || '';
@@ -197,19 +197,18 @@
         }
         const lastEntry = entries[entries.length - 1];
         const effectiveStatus = st || lastEntry.slug;
-        if (isActiveSlug(effectiveStatus)) {
+        const isAgentActive = isActiveSlug(effectiveStatus);
+        if (isAgentActive) {
           isRunning = true;
-          if (nowMs > lastEntry.timestamp) {
-            rawIntervals.push({ start: lastEntry.timestamp, end: nowMs });
-            if (lastEntry.timestamp < minStartMs) minStartMs = lastEntry.timestamp;
-          }
+          rawIntervals.push({ start: lastEntry.timestamp, end: Math.max(nowMs, lastEntry.timestamp) });
+          if (lastEntry.timestamp < minStartMs) minStartMs = lastEntry.timestamp;
         }
       } else {
         const startMs = ag.createdAt || 0;
         const updatedMs = Date.parse(ag.frontmatter?.updated_at);
-        if (isActiveSlug(st) && startMs > 0 && nowMs > startMs) {
+        if (isActiveSlug(st) && startMs > 0) {
           isRunning = true;
-          rawIntervals.push({ start: startMs, end: nowMs });
+          rawIntervals.push({ start: startMs, end: Math.max(nowMs, startMs) });
           if (startMs < minStartMs) minStartMs = startMs;
         } else if ((st === 'completed' || st.startsWith('completed/') || st === 'awaiting_review' || st.startsWith('awaiting_review/')) && startMs > 0 && !isNaN(updatedMs) && updatedMs > startMs) {
           rawIntervals.push({ start: startMs, end: updatedMs });
@@ -253,9 +252,15 @@
     };
   }
 
+  function extractLifecycleState(slug) {
+    if (!slug || typeof slug !== 'string') return '';
+    const parts = slug.trim().toLowerCase().split('/');
+    return (/^stage\d{2}_/.test(parts[0]) && parts.length > 1) ? parts[1] : parts[0];
+  }
+
   function getStatusColorClass(slug) {
     if (!slug) return 'text-slate-400 font-medium';
-    const [base] = slug.toLowerCase().split('/');
+    const base = extractLifecycleState(slug);
     if (base === 'in_progress' || base === 'running' || base === 'revising') {
       return 'text-amber-400 font-bold';
     }
@@ -274,11 +279,18 @@
     return 'text-slate-400 font-medium';
   }
 
-  function formatHumanLogBody(rawBody, nowMs = Date.now()) {
+  function formatHumanLogBody(rawBody, nowMs = Date.now(), frontmatterStatus = null) {
     if (!rawBody || typeof rawBody !== 'string') return '';
+    if (typeof nowMs === 'string') {
+      const thirdArg = frontmatterStatus;
+      frontmatterStatus = nowMs;
+      nowMs = (typeof thirdArg === 'number' && !isNaN(thirdArg)) ? thirdArg : Date.now();
+    } else if (typeof nowMs !== 'number' || isNaN(nowMs)) {
+      nowMs = Date.now();
+    }
     const lines = rawBody.split(/\r?\n/);
     const parsedEntries = [];
-    const logRegex = /^-\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z):(?:\s+`([^`]+)`|\s*([^\s-]+(?:\/[^\s-]+)?))(?:\s*-\s*(.*))?$/;
+    const logRegex = /^-\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z):(?:\s*`([^`]+)`(?:\s*-\s*(.*))?|\s*([a-z0-9_-]+(?:\/[a-z0-9_-]+){0,2})(?:\s+-\s*(.*))?)$/i;
 
     for (const line of lines) {
       const trimmed = line.trim();
@@ -289,13 +301,17 @@
           rawLine: trimmed,
           iso: m[1],
           timestamp: Date.parse(m[1]),
-          slug: m[2] || m[3] || '',
-          progress: m[4] || ''
+          slug: m[2] || m[4] || '',
+          progress: (m[3] !== undefined ? m[3] : m[5]) || ''
         });
       } else {
         parsedEntries.push({ rawLine: trimmed, isPlain: true });
       }
     }
+
+    const hasExplicitFrontmatterStatus = typeof frontmatterStatus === 'string' && frontmatterStatus.trim() !== '';
+    const fmBase = hasExplicitFrontmatterStatus ? extractLifecycleState(frontmatterStatus) : '';
+    const isFrontmatterActive = !hasExplicitFrontmatterStatus || fmBase === 'in_progress' || fmBase === 'running' || fmBase === 'revising';
 
     const formatted = [];
     for (let i = 0; i < parsedEntries.length; i++) {
@@ -306,7 +322,8 @@
       }
       const timeStr = escapeHtml(formatHumanLogTime(entry.iso));
       let durationHtml = '';
-      if (entry.slug && entry.slug.startsWith('in_progress')) {
+      const entryBase = extractLifecycleState(entry.slug);
+      if (entryBase === 'in_progress' || entryBase === 'running') {
         let nextTimestamp = null;
         for (let j = i + 1; j < parsedEntries.length; j++) {
           if (!parsedEntries[j].isPlain && !isNaN(parsedEntries[j].timestamp)) {
@@ -314,8 +331,8 @@
             break;
           }
         }
-        const endMs = (nextTimestamp !== null) ? nextTimestamp : nowMs;
-        if (!isNaN(entry.timestamp)) {
+        const endMs = (nextTimestamp !== null) ? nextTimestamp : (isFrontmatterActive ? nowMs : null);
+        if (endMs !== null && !isNaN(entry.timestamp)) {
           const deltaSec = Math.max(0, Math.floor((endMs - entry.timestamp) / 1000));
           durationHtml = ` <span class="text-slate-400 font-normal">(${formatRuntime(deltaSec)})</span>`;
         }

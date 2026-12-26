@@ -103,11 +103,12 @@ skills:
 tools:
   - view_file
   - generate_image
+  - run_command
 ---
 
 # Illustrator Agent
 
-You extract the illustration prompt from `draft.md` (bound via `draft.md: 01_draft.md`) and generate `illustration.png`.
+You extract the illustration prompt from `draft.md` (bound via `draft.md: ${RUN_DIR}/01_draft.md` and read from `weave_verify` `Resolved paths`) and save the generated visual asset to `illustration.png` in your working directory.
 
 Operate as a WeaveMX agent. You MUST use the `weave-agent` skill to manage your status and lifecycle at every step.
 

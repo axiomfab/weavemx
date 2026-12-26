@@ -787,6 +787,7 @@ export function buildTemplateContext(config) {
         'tools:',
         '  - view_file',
         '  - generate_image',
+        '  - run_command',
         '---'
       ].join('\n')
     : [

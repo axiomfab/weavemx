@@ -246,3 +246,18 @@ test('Weave Authoring Docs (#38) - clarify that output wildcards are restricted 
   assert.match(verifyGuide, /No Misused Output Wildcards/i);
   assert.match(verifyGuide, /fixed.*known.*files/i);
 });
+
+test('KidsWiki Illustrator & Aliased Input Guidance (Issue #52) - uses built-in generate_image + run_command without phantom image-generator subagent and documents Resolved paths reads', () => {
+  const illustratorPath = path.join(REPO_ROOT, 'examples', 'kidswiki', '.agent', 'agents', 'stage2_illustrator.md');
+  const illustrator = fs.readFileSync(illustratorPath, 'utf8');
+  assert.equal(illustrator.includes('image-generator'), false, 'stage2_illustrator.md must not reference phantom image-generator subagent');
+  assert.match(illustrator, /- generate_image/);
+  assert.match(illustrator, /- run_command/);
+
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  assert.equal(readme.includes('image-generator'), false, 'README.md must not reference phantom image-generator subagent');
+
+  const weaveAgentSkill = fs.readFileSync(path.join(REPO_ROOT, 'skills', 'weave-agent', 'SKILL.md'), 'utf8');
+  assert.match(weaveAgentSkill, /Inputs Are Not Copied into CWD/);
+  assert.match(weaveAgentSkill, /Resolved paths/);
+});

@@ -1,9 +1,21 @@
+import fs from 'node:fs';
 import readline from 'node:readline';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { TOOLS } from './tool_schemas.mjs';
 import { weaveInit, weaveUpdate, weaveVerify, weaveRead, weaveReadBatch, discoverAgents } from './status_manager.mjs';
 
 const PROTOCOL_VERSION = '2024-11-05';
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const SERVER_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
 
 /**
  * Formats a batch weave_read result as compact valid JSON with one line per agent row.
@@ -57,7 +69,7 @@ function sendLine(payload) {
  * @param {Record<string, unknown>} msg 
  */
 export function handleMessage(msg) {
-  if (!msg || typeof msg !== 'object') {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
     return sendLine({
       jsonrpc: '2.0',
       id: null,
@@ -65,11 +77,19 @@ export function handleMessage(msg) {
     });
   }
 
+  const isNotification = !Object.hasOwn(msg, 'id') || msg.id === undefined;
+  if (isNotification) {
+    return;
+  }
+
   const { id, method, params } = msg;
 
-  // Notifications (no response needed)
-  if (method === 'notifications/initialized') {
-    return;
+  if (typeof method !== 'string' || !method.trim()) {
+    return sendLine({
+      jsonrpc: '2.0',
+      id: id ?? null,
+      error: { code: -32600, message: 'Invalid Request: method must be a non-empty string' }
+    });
   }
 
   if (method === 'ping') {
@@ -87,7 +107,7 @@ export function handleMessage(msg) {
         },
         serverInfo: {
           name: 'weave-mcp',
-          version: '0.1.0'
+          version: SERVER_VERSION
         }
       }
     });
@@ -227,8 +247,24 @@ export function handleMessage(msg) {
   });
 }
 
+/**
+ * Checks whether `mcp_server.mjs` was invoked directly as the Node CLI entrypoint
+ * (including via symlinked bin wrappers whose basename differs from `mcp_server.mjs`).
+ * @param {string | undefined} [argv1=process.argv[1]]
+ * @param {string} [moduleUrl=import.meta.url]
+ * @returns {boolean}
+ */
+export function isDirectCliExecution(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1 || typeof argv1 !== 'string') return false;
+  try {
+    return fs.realpathSync(path.resolve(argv1)) === fs.realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return path.basename(argv1) === 'mcp_server.mjs';
+  }
+}
+
 // Start stdio interface if run directly
-if (process.argv[1] && path.basename(process.argv[1]) === 'mcp_server.mjs') {
+if (isDirectCliExecution()) {
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,

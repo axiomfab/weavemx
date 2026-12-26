@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { handleMessage, formatBatchReadResult } from '../src/mcp_server.mjs';
+import { handleMessage, formatBatchReadResult, isDirectCliExecution } from '../src/mcp_server.mjs';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-mcp-test-'));
@@ -997,4 +997,36 @@ test('MCP Failure Path 21 (Issue #36): weave_init(reset: true) refuses directory
   assert.match(badTypeRes.result.content[0].text, /CRITICAL: reset must be a boolean/);
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('MCP JSON-RPC 2.0 Notifications, Array Guard, Dynamic Version & Symlink Entrypoint (Issue #53)', () => {
+  // 1. All JSON-RPC 2.0 notifications (no id) must produce zero stdout response
+  for (const notifMethod of ['notifications/initialized', 'notifications/cancelled', 'notifications/roots/list_changed']) {
+    const out = captureResponse({ jsonrpc: '2.0', method: notifMethod, params: {} });
+    assert.equal(out, null, `Notification '${notifMethod}' must not emit a stdout response`);
+  }
+
+  // 2. Array payloads and missing method on requests with id return -32600 Invalid Request
+  const arrRes = captureResponse([{ jsonrpc: '2.0', id: 1, method: 'ping' }]);
+  assert.equal(arrRes.error.code, -32600);
+  const noMethodRes = captureResponse({ jsonrpc: '2.0', id: 88 });
+  assert.equal(noMethodRes.id, 88);
+  assert.equal(noMethodRes.error.code, -32600);
+
+  // 3. serverInfo.version matches package.json dynamically
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const initRes = captureResponse({ jsonrpc: '2.0', id: 89, method: 'initialize', params: {} });
+  assert.equal(initRes.result.serverInfo.version, pkg.version);
+
+  // 4. Symlinked bin wrapper pointing to src/mcp_server.mjs is recognized as direct CLI execution
+  const tmp = createTempDir();
+  try {
+    const serverRealPath = new URL('../src/mcp_server.mjs', import.meta.url);
+    const binSymlink = path.join(tmp, 'weavemx-mcp-bin');
+    fs.symlinkSync(serverRealPath, binSymlink);
+    assert.equal(isDirectCliExecution(binSymlink, serverRealPath.href), true);
+    assert.equal(isDirectCliExecution(path.join(tmp, 'other_runner.mjs'), serverRealPath.href), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

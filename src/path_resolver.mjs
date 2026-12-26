@@ -268,6 +268,9 @@ export function normalizeOutputs(outputs) {
     if (!trimmed) {
       throw new TypeError('CRITICAL: Outputs string must be non-empty.');
     }
+    if (/[\r\n]/.test(trimmed)) {
+      throw new TypeError('CRITICAL: Output path entries must not contain newlines.');
+    }
     return [trimmed];
   }
   if (Array.isArray(outputs)) {
@@ -275,7 +278,11 @@ export function normalizeOutputs(outputs) {
       if (typeof item !== 'string' || !item.trim()) {
         throw new TypeError('CRITICAL: Each entry in outputs array must be a non-empty string.');
       }
-      return item.trim();
+      const trimmed = item.trim();
+      if (/[\r\n]/.test(trimmed)) {
+        throw new TypeError('CRITICAL: Output path entries must not contain newlines.');
+      }
+      return trimmed;
     });
   }
   throw new TypeError('CRITICAL: Outputs must be a non-empty string or array of strings.');

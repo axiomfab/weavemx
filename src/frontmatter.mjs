@@ -19,14 +19,21 @@ export const ALLOWED_FRONTMATTER_KEYS = new Set([
  */
 function parseScalarValue(raw) {
   const val = raw.trim();
-  if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-    return val.slice(1, -1);
+  if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return val.slice(1, -1);
+    }
+  }
+  if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
+    return val.slice(1, -1).replace(/''/g, "'");
   }
   if (val === 'true') return true;
   if (val === 'false') return false;
   if (val === 'null' || val === '~') return null;
   if (val === '[]') return [];
-  if (!isNaN(Number(val)) && val !== '') return Number(val);
+  if (val !== '' && !Number.isNaN(Number(val))) return Number(val);
   return val;
 }
 
@@ -99,11 +106,11 @@ export function serializeStatus(frontmatter, body) {
       } else {
         lines.push(`${key}:`);
         for (const item of val) {
-          lines.push(`  - "${String(item)}"`);
+          lines.push(`  - ${JSON.stringify(String(item))}`);
         }
       }
     } else if (typeof val === 'string') {
-      lines.push(`${key}: "${val}"`);
+      lines.push(`${key}: ${JSON.stringify(val)}`);
     } else {
       lines.push(`${key}: ${val}`);
     }

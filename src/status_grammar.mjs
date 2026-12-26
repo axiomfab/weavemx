@@ -37,6 +37,9 @@ export function parseWeaveStatus(status) {
   if (typeof status !== 'string' || !status.trim()) {
     throw new TypeError('CRITICAL: Status must be a non-empty string.');
   }
+  if (/[\r\n]/.test(status)) {
+    throw new Error('CRITICAL: Status must not contain newlines.');
+  }
   const segments = status.split('/');
   if (segments.some(seg => seg.trim() === '')) {
     throw new Error(`CRITICAL: Invalid status state '${status}'. Status segments must be non-empty (expected '[<stage>/]<state>[/<detail>]').`);

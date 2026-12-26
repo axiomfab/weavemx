@@ -240,3 +240,45 @@ test('resolveInputEntry - Failure Path 2: bare relative path in workspaceRoot wi
 
   fs.rmSync(workspaceRoot, { recursive: true, force: true });
 });
+
+test('Sandbox Containment (Issue #43): verifyOutputFiles blocks local source escapes and promoted target escapes outside workspace/run boundary', () => {
+  const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-issue43-path-'));
+  const workspaceRoot = path.join(parentDir, 'workspace');
+  const runDir = path.join(workspaceRoot, 'runs', 'show_43');
+  const writerDir = path.join(runDir, 'stage01', 'agents', 'writer');
+  const siblingDir = path.join(runDir, 'stage01', 'agents', 'sibling');
+  const outsideDest = path.join(parentDir, 'escaped_target.md');
+
+  fs.mkdirSync(writerDir, { recursive: true });
+  fs.mkdirSync(siblingDir, { recursive: true });
+  fs.writeFileSync(path.join(writerDir, 'draft.md'), '# Draft', 'utf-8');
+  fs.writeFileSync(path.join(siblingDir, 'peer.md'), '# Peer', 'utf-8');
+  fs.writeFileSync(path.join(parentDir, 'outside_src.md'), '# Outside', 'utf-8');
+
+  try {
+    // 1. Local source escaping agent CWD must be rejected
+    assert.throws(
+      () => verifyOutputFiles(writerDir, ['../sibling/peer.md: ${RUN_DIR}/01_stolen.md']),
+      /CRITICAL: Local output '\.\.\/sibling\/peer\.md' resolves outside agent working directory/
+    );
+
+    // 2. Promoted target escaping workspaceRoot (relative or absolute) must be rejected
+    assert.throws(
+      () => verifyOutputFiles(writerDir, [`draft.md: ${outsideDest}`]),
+      /CRITICAL: Promoted output target .* resolves outside run\/workspace sandbox boundary/
+    );
+    assert.throws(
+      () => verifyOutputFiles(writerDir, ['draft.md: ../../../../../../escaped_rel.md']),
+      /CRITICAL: Promoted output target .* resolves outside run\/workspace sandbox boundary/
+    );
+    assert.equal(fs.existsSync(outsideDest), false);
+
+    // 3. Bare output escaping workspaceRoot must be rejected
+    assert.throws(
+      () => verifyOutputFiles(writerDir, ['../../../../../../outside_src.md']),
+      /CRITICAL: Output path .* resolves outside workspace sandbox boundary/
+    );
+  } finally {
+    fs.rmSync(parentDir, { recursive: true, force: true });
+  }
+});

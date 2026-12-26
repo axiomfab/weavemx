@@ -57,6 +57,56 @@ export function inferLookupRoots(agentDir) {
 }
 
 /**
+ * Checks whether candidatePath resolves within (or equal to) rootDir, enforcing symlink-safe
+ * containment against both existing targets and the nearest existing ancestor directory.
+ * @param {string} candidatePath
+ * @param {string} rootDir
+ * @param {boolean} [allowEqual=true]
+ * @returns {boolean}
+ */
+export function isPathWithinRoot(candidatePath, rootDir, allowEqual = true) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim()) return false;
+  if (typeof rootDir !== 'string' || !rootDir.trim()) return false;
+
+  const normalizeCase = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedCandidate = path.resolve(resolvedRoot, candidatePath);
+
+  const rel = path.relative(normalizeCase(resolvedRoot), normalizeCase(resolvedCandidate));
+  if (rel === '') {
+    if (!allowEqual) return false;
+  } else if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return false;
+  }
+
+  if (fs.existsSync(resolvedRoot)) {
+    try {
+      const realRoot = fs.realpathSync(resolvedRoot);
+      let cur = resolvedCandidate;
+      const tail = [];
+      while (!fs.existsSync(cur)) {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        tail.unshift(path.basename(cur));
+        cur = parent;
+      }
+      if (fs.existsSync(cur)) {
+        const realCandidate = tail.length > 0
+          ? path.join(fs.realpathSync(cur), ...tail)
+          : fs.realpathSync(cur);
+        const realRel = path.relative(normalizeCase(realRoot), normalizeCase(realCandidate));
+        if (realRel === '') return allowEqual;
+        if (realRel.startsWith('..') || path.isAbsolute(realRel)) return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
  * Converts a segment containing '*' wildcards into a RegExp.
  * @param {string} pattern
  * @returns {RegExp}
@@ -278,7 +328,11 @@ export function verifyOutputFiles(resolvedDir, outputs) {
   if (!normalized || normalized.length === 0) {
     return [];
   }
-  const roots = inferLookupRoots(resolvedDir);
+  const canonicalAgentDir = path.resolve(resolvedDir);
+  const roots = inferLookupRoots(canonicalAgentDir);
+  const allowedTargetRoots = [roots.contextDir, roots.workspaceRoot, canonicalAgentDir].filter(Boolean);
+  const isAllowedTargetDir = (cand) => allowedTargetRoots.some(root => isPathWithinRoot(cand, root, true));
+  const isAllowedTargetFile = (cand) => allowedTargetRoots.some(root => isPathWithinRoot(cand, root, false));
   const allMatches = [];
 
   for (const item of normalized) {
@@ -287,16 +341,37 @@ export function verifyOutputFiles(resolvedDir, outputs) {
       const subLocal = substitutePathVariables(localPart, roots);
       const subTarget = substitutePathVariables(targetPart, roots);
       const isTargetDir = subTarget.endsWith('/') || subTarget.endsWith('\\');
-      const absTarget = path.isAbsolute(subTarget) ? path.resolve(subTarget) : path.resolve(resolvedDir, subTarget);
-      const localMatches = expandPathPattern(resolvedDir, subLocal);
+      const absTarget = path.isAbsolute(subTarget) ? path.resolve(subTarget) : path.resolve(canonicalAgentDir, subTarget);
+
+      const probeLocal = path.isAbsolute(subLocal)
+        ? path.resolve(subLocal)
+        : path.resolve(canonicalAgentDir, subLocal.replace(/\*/g, '_wildcard_'));
+      if (!isPathWithinRoot(probeLocal, canonicalAgentDir, false)) {
+        throw new Error(`CRITICAL: Local output '${localPart}' resolves outside agent working directory: ${canonicalAgentDir}`);
+      }
+      if (isTargetDir ? !isAllowedTargetDir(absTarget) : !isAllowedTargetFile(absTarget)) {
+        throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
+      }
+
+      const localMatches = expandPathPattern(canonicalAgentDir, subLocal);
+      for (const src of localMatches) {
+        if (!isPathWithinRoot(src, canonicalAgentDir, false)) {
+          throw new Error(`CRITICAL: Local output '${localPart}' resolves outside agent working directory: ${canonicalAgentDir}`);
+        }
+      }
 
       if (localMatches.length === 0) {
-        const directMatches = expandPathPattern(resolvedDir, subTarget);
+        const directMatches = expandPathPattern(canonicalAgentDir, subTarget);
         if (directMatches.length > 0) {
+          for (const dm of directMatches) {
+            if (!isAllowedTargetFile(dm)) {
+              throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
+            }
+          }
           allMatches.push(...directMatches);
           continue;
         }
-        throw new Error(`CRITICAL: Output file does not exist on disk: ${path.join(resolvedDir, subLocal)}`);
+        throw new Error(`CRITICAL: Output file does not exist on disk: ${path.join(canonicalAgentDir, subLocal)}`);
       }
 
       if (subLocal.includes('*')) {
@@ -304,6 +379,9 @@ export function verifyOutputFiles(resolvedDir, outputs) {
           fs.mkdirSync(absTarget, { recursive: true });
           for (const src of localMatches) {
             const dest = path.join(absTarget, path.basename(src));
+            if (!isAllowedTargetFile(dest)) {
+              throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
+            }
             if (path.resolve(src) !== path.resolve(dest)) {
               fs.cpSync(src, dest, { recursive: true, force: true });
             }
@@ -319,6 +397,9 @@ export function verifyOutputFiles(resolvedDir, outputs) {
             const m = path.basename(src).match(captureRegex);
             const captured = m ? m[1] : '';
             const dest = path.join(targetDir, targetBasePattern.replace('*', captured));
+            if (!isAllowedTargetFile(dest)) {
+              throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
+            }
             if (path.resolve(src) !== path.resolve(dest)) {
               fs.cpSync(src, dest, { recursive: true, force: true });
             }
@@ -331,6 +412,9 @@ export function verifyOutputFiles(resolvedDir, outputs) {
         const src = localMatches[0];
         const srcStat = fs.statSync(src);
         const dest = (isTargetDir && srcStat.isFile()) ? path.join(absTarget, path.basename(src)) : absTarget;
+        if (!isAllowedTargetFile(dest)) {
+          throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
+        }
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         if (path.resolve(src) !== path.resolve(dest)) {
           fs.cpSync(src, dest, { recursive: true, force: true });
@@ -339,10 +423,21 @@ export function verifyOutputFiles(resolvedDir, outputs) {
       }
     } else {
       const substituted = substitutePathVariables(targetPart, roots);
-      const matches = expandPathPattern(resolvedDir, substituted);
+      const probeBare = path.isAbsolute(substituted)
+        ? path.resolve(substituted)
+        : path.resolve(canonicalAgentDir, substituted.replace(/\*/g, '_wildcard_'));
+      if (!isAllowedTargetFile(probeBare)) {
+        throw new Error(`CRITICAL: Output path '${targetPart}' resolves outside workspace sandbox boundary.`);
+      }
+      const matches = expandPathPattern(canonicalAgentDir, substituted);
       if (matches.length === 0) {
-        const targetPath = path.isAbsolute(substituted) ? substituted : path.join(resolvedDir, substituted);
+        const targetPath = path.isAbsolute(substituted) ? substituted : path.join(canonicalAgentDir, substituted);
         throw new Error(`CRITICAL: Output file does not exist on disk: ${targetPath}`);
+      }
+      for (const m of matches) {
+        if (!isAllowedTargetFile(m)) {
+          throw new Error(`CRITICAL: Output path '${targetPart}' resolves outside workspace sandbox boundary.`);
+        }
       }
       allMatches.push(...matches);
     }

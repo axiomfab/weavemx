@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseInputEntry, inferLookupRoots, expandPathPattern, substitutePathVariables } from '../../../src/path_resolver.mjs';
+import { parseInputEntry, inferLookupRoots, expandPathPattern, substitutePathVariables, isPathWithinRoot } from '../../../src/path_resolver.mjs';
+
+export { isPathWithinRoot };
 
 /**
  * Checks existence and wildcard match count for an agent's declared inputs.
@@ -112,43 +114,6 @@ export function getMediaMimeType(filePath) {
   }
   const ext = path.extname(filePath.trim()).toLowerCase();
   return MIME_BY_EXT[ext] || null;
-}
-
-/**
- * Checks whether candidatePath resolves within (or equal to) rootDir, enforcing symlink-safe containment when paths exist.
- * @param {string} candidatePath
- * @param {string} rootDir
- * @param {boolean} [allowEqual=true]
- * @returns {boolean}
- */
-export function isPathWithinRoot(candidatePath, rootDir, allowEqual = true) {
-  if (typeof candidatePath !== 'string' || !candidatePath.trim()) return false;
-  if (typeof rootDir !== 'string' || !rootDir.trim()) return false;
-
-  const normalizeCase = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
-  const resolvedRoot = path.resolve(rootDir);
-  const resolvedCandidate = path.resolve(resolvedRoot, candidatePath);
-
-  const rel = path.relative(normalizeCase(resolvedRoot), normalizeCase(resolvedCandidate));
-  if (rel === '') {
-    if (!allowEqual) return false;
-  } else if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    return false;
-  }
-
-  if (fs.existsSync(resolvedRoot) && fs.existsSync(resolvedCandidate)) {
-    try {
-      const realRoot = fs.realpathSync(resolvedRoot);
-      const realCandidate = fs.realpathSync(resolvedCandidate);
-      const realRel = path.relative(normalizeCase(realRoot), normalizeCase(realCandidate));
-      if (realRel === '') return allowEqual;
-      if (realRel.startsWith('..') || path.isAbsolute(realRel)) return false;
-    } catch {
-      return false;
-    }
-  }
-
-  return true;
 }
 
 /**

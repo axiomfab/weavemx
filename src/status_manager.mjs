@@ -6,6 +6,7 @@ import { parseWeaveStatus, STAGE_DIR_REGEX, LIFECYCLE_STATES } from './status_gr
 import {
   parseInputEntry,
   inferLookupRoots,
+  isPathWithinRoot,
   expandPathPattern,
   substitutePathVariables,
   resolveInputEntry,
@@ -22,6 +23,7 @@ export {
   discoverAgents,
   parseInputEntry,
   inferLookupRoots,
+  isPathWithinRoot,
   expandPathPattern,
   substitutePathVariables,
   resolveInputEntry,
@@ -237,14 +239,27 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
   let snapOutputs = null;
 
   if (resolvedReset) {
+    const cleanRawTarget = targetDir.replace(/[\\/]+$/, '') || targetDir;
+    if (fs.existsSync(cleanRawTarget) && fs.lstatSync(cleanRawTarget).isSymbolicLink()) {
+      throw new Error(`CRITICAL: Refusing to reset symlinked directory: ${resolvedDir}`);
+    }
     if (!fs.existsSync(statusPath) || !fs.statSync(statusPath).isFile()) {
       throw new Error(`CRITICAL: Refusing to reset directory without existing weave.md: ${resolvedDir}`);
+    }
+    if (fs.lstatSync(resolvedDir).isSymbolicLink()) {
+      throw new Error(`CRITICAL: Refusing to reset symlinked directory: ${resolvedDir}`);
+    }
+    if (resolvedDir === path.parse(resolvedDir).root || fs.existsSync(path.join(resolvedDir, '.git'))) {
+      throw new Error(`CRITICAL: Refusing to reset repository or filesystem root directory: ${resolvedDir}`);
     }
     const existingContent = fs.readFileSync(statusPath, 'utf-8');
     const { frontmatter: existingFm } = parseFrontmatter(existingContent);
 
-    if (existingFm.type === 'agent' || existingFm.type === 'orchestrator') {
-      snapType = existingFm.type;
+    if (existingFm.type === 'orchestrator' || (hasExplicitType && explicitType === 'orchestrator')) {
+      throw new Error(`CRITICAL: Refusing to reset orchestrator weave.md in ${resolvedDir}; reset: true is restricted to agent workspaces.`);
+    }
+    if (existingFm.type === 'agent') {
+      snapType = 'agent';
     }
     if (existingFm.instructions_file !== undefined && existingFm.instructions_file !== null) {
       snapInstructions = String(existingFm.instructions_file);
@@ -400,6 +415,9 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
   if (options.type !== undefined && options.type !== nodeType) {
     throw new Error(`CRITICAL: Type mismatch. Expected '${options.type}' weave.md, but ${resolvedDir} contains a '${nodeType}' weave.md.`);
   }
+  if (nodeType === 'agent' && options.mirrorTo !== undefined) {
+    throw new Error('CRITICAL: mirror_to in weave_update is restricted to orchestrator manifests (type: "orchestrator"). Subagents must write strictly inside their assigned working directory.');
+  }
 
   const now = new Date().toISOString();
 
@@ -432,6 +450,16 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
   const existingOutputs = Array.isArray(rawExisting)
     ? rawExisting.map(String)
     : (rawExisting ? [String(rawExisting)] : []);
+
+  if (nodeType === 'agent' && normalizedOutputs !== null) {
+    for (const upd of normalizedOutputs) {
+      if (parseInputEntry(upd).name !== null && !existingOutputs.includes(upd)) {
+        throw new Error(
+          `CRITICAL: Agent weave_update cannot declare or modify promoted '<local>: <target>' output bindings ('${upd}'). Declare output promotions during weave_init and pass only local output filename(s) to weave_update.`
+        );
+      }
+    }
+  }
 
   const mergedOutputs = mergeOutputDeclarations(existingOutputs, normalizedOutputs);
 

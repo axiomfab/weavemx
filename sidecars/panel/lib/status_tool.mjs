@@ -2,9 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { checkAgentInputs, resolveAgentOutputs, isPathWithinRoot } from './input_verifier.mjs';
 
+const FORBIDDEN_FM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SAFE_FM_KEY_REGEX = /^[A-Za-z0-9_-]+$/;
+
 function parseScalarValue(raw) {
   const val = raw.trim();
-  if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) return val.slice(1, -1);
+  if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return val.slice(1, -1);
+    }
+  }
+  if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
+    return val.slice(1, -1).replace(/''/g, "'");
+  }
   if (val === 'true') return true;
   if (val === 'false') return false;
   if (val === 'null' || val === '~') return null;
@@ -31,6 +43,7 @@ function parseFrontmatter(content) {
     const colonIdx = trimmed.indexOf(':');
     if (colonIdx === -1) continue;
     const key = trimmed.slice(0, colonIdx).trim();
+    if (!SAFE_FM_KEY_REGEX.test(key) || FORBIDDEN_FM_KEYS.has(key)) continue;
     const rawVal = trimmed.slice(colonIdx + 1).trim();
     if (rawVal === '') {
       frontmatter[key] = [];
@@ -46,14 +59,20 @@ function serializeFrontmatter(frontmatter, body) {
   if (!frontmatter || typeof frontmatter !== 'object') throw new TypeError('CRITICAL: frontmatter must be a valid object');
   const lines = ['---'];
   for (const [key, val] of Object.entries(frontmatter)) {
-    if (Array.isArray(val)) {
+    if (val === undefined) continue;
+    if (!SAFE_FM_KEY_REGEX.test(key) || FORBIDDEN_FM_KEYS.has(key)) {
+      throw new Error(`CRITICAL: Invalid frontmatter key '${key}'`);
+    }
+    if (val === null) {
+      lines.push(`${key}: null`);
+    } else if (Array.isArray(val)) {
       if (val.length === 0) lines.push(`${key}: []`);
       else {
         lines.push(`${key}:`);
-        for (const item of val) lines.push(`  - "${String(item)}"`);
+        for (const item of val) lines.push(`  - ${JSON.stringify(String(item))}`);
       }
     } else {
-      lines.push(typeof val === 'string' ? `${key}: "${val}"` : `${key}: ${val}`);
+      lines.push(typeof val === 'string' ? `${key}: ${JSON.stringify(val)}` : `${key}: ${val}`);
     }
   }
   lines.push('---');
@@ -108,12 +127,19 @@ export function executeStatusUpdate(params, workspaceRoot) {
 
   if (status !== undefined) {
     if (typeof status !== 'string') throw new TypeError('CRITICAL: status must be a string if provided');
+    if (/[\r\n]/.test(status)) throw new TypeError('CRITICAL: status must not contain newlines');
     currentFm.status = status;
   } else if (!currentFm.status) {
     currentFm.status = 'in_progress';
   }
-  delete currentFm.conversation_id;
-  if (metadata && typeof metadata === 'object') Object.assign(currentFm, metadata);
+  if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+    for (const [metaKey, metaVal] of Object.entries(metadata)) {
+      if (!SAFE_FM_KEY_REGEX.test(metaKey) || FORBIDDEN_FM_KEYS.has(metaKey)) {
+        throw new Error(`CRITICAL: Invalid metadata key '${metaKey}'`);
+      }
+      currentFm[metaKey] = metaVal;
+    }
+  }
 
   const nowIso = new Date().toISOString();
   currentFm.updated_at = nowIso;

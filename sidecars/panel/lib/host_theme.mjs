@@ -299,7 +299,7 @@ export function serializeHostCssVariables(cssVariables) {
   for (const [key, val] of Object.entries(cssVariables)) {
     if (!/^--[a-z0-9-]+$/i.test(key)) continue;
     const strVal = String(val ?? '').trim();
-    if (!strVal || /[{};<>]/.test(strVal)) continue;
+    if (!strVal || /[{};<>]|url\s*\(/i.test(strVal)) continue;
     pairs.push(`${key}: ${strVal};`);
   }
   return pairs.join(' ');
@@ -330,7 +330,7 @@ export function buildSidecarIndexHtml(rawHtml, hostTheme = resolveHostTheme(), n
     .replace(/>/g, '\\u003e')
     .replace(/&/g, '\\u0026');
 
-  const cspContent = `default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self' https://www.gstatic.com 'nonce-${safeNonce}';`;
+  const cspContent = `default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self' 'nonce-${safeNonce}';`;
   const seedBlock = `<meta http-equiv="Content-Security-Policy" content="${cspContent}">\n  <style id="agy-host-theme-seed">:root { ${inlineCss} }</style>\n  <script id="agy-host-theme-meta" nonce="${safeNonce}">window.__WEAVEMX_HOST_THEME__ = ${metaJson};</script>\n  `;
   return rawHtml.replace('<script>', `${seedBlock}<script nonce="${safeNonce}">`);
 }

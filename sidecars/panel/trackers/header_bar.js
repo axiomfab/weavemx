@@ -260,7 +260,10 @@
       if (typeof target.style.setProperty === 'function') {
         for (const [k, v] of Object.entries(msg.cssVariables)) {
           if (/^--[a-z0-9-]+$/i.test(k) && v !== undefined && v !== null) {
-            target.style.setProperty(k, String(v));
+            const strVal = String(v).trim();
+            if (strVal && !/[{};<>]|url\s*\(/i.test(strVal)) {
+              target.style.setProperty(k, strVal);
+            }
           }
         }
       }

@@ -152,6 +152,39 @@ export const AGENT_SPECS = Object.freeze([
   }
 ]);
 
+export const AUTHORING_REFERENCE_SPECS = Object.freeze([
+  {
+    name: 'authoring_agent',
+    fileName: 'authoring_agent.md',
+    templateFile: 'protocols/references/authoring_agent.md.tmpl'
+  },
+  {
+    name: 'authoring_orchestrator',
+    fileName: 'authoring_orchestrator.md',
+    templateFile: 'protocols/references/authoring_orchestrator.md.tmpl'
+  },
+  {
+    name: 'authoring_parallelization',
+    fileName: 'authoring_parallelization.md',
+    templateFile: 'protocols/references/authoring_parallelization.md.tmpl'
+  },
+  {
+    name: 'authoring_verification',
+    fileName: 'authoring_verification.md',
+    templateFile: 'protocols/references/authoring_verification.md.tmpl'
+  },
+  {
+    name: 'authoring_revision',
+    fileName: 'authoring_revision.md',
+    templateFile: 'protocols/references/authoring_revision.md.tmpl'
+  },
+  {
+    name: 'authoring_ui',
+    fileName: 'authoring_ui.md',
+    templateFile: 'protocols/references/authoring_ui.md.tmpl'
+  }
+]);
+
 function assertPlainObject(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError(`CRITICAL: '${label}' must be a non-null plain object.`);
@@ -664,6 +697,160 @@ export function buildTemplateContext(config) {
       ? `All status lifecycle operations use \`${mcp.wrapperTool}\` with \`ServerName: "${mcp.serverName}"\`, where \`dir\` is strictly the **absolute path** to your assigned working directory.`
       : `All status lifecycle operations use the \`${mcp.serverName}\` MCP tools (\`${mcpToolRef('weave_verify')}\`, \`${mcpToolRef('weave_update')}\`), where \`dir\` is strictly the **absolute path** to your assigned working directory.`;
 
+  const authoringHarnessLabel = isAgy ? 'Antigravity' : config.displayName;
+  const workerMcpToolLines =
+    mcp.style === 'wrapper'
+      ? []
+      : [`  - ${mcpToolRef('weave_verify')}`, `  - ${mcpToolRef('weave_update')}`];
+  const workerSkillLines =
+    targets.protocolFormat === 'skill' ? ['skills:', '  - weave-agent'] : [];
+
+  const authoringAgentFrontmatterBlock = isAgy
+    ? [
+        '---',
+        'name: <agent_name>',
+        'description: <agent_description>',
+        'model: <flash | pro | inherit> # NEVER use flash_lite',
+        'subagent: true',
+        'inheritCustomizations: true',
+        'inheritMcp: true',
+        'skills:',
+        '  - weave-agent',
+        'tools:',
+        '  - view_file',
+        '  - <builtin_tool> # Built-in tools ONLY: view_file, write_to_file, search_web, run_command',
+        '---'
+      ].join('\n')
+    : [
+        '---',
+        'name: <agent_name>',
+        'description: <agent_description>',
+        `model: <${models.fast} | ${models.inherit}>`,
+        'subagent: true',
+        ...workerSkillLines,
+        'tools:',
+        `  - ${tools.read}`,
+        `  - <builtin_tool> # Built-in tools (${tools.read}, ${tools.write}, ${tools.shell})`,
+        ...workerMcpToolLines,
+        '---'
+      ].join('\n');
+
+  const authoringAgentToolsConstraint = isAgy
+    ? 'Always include `view_file` (required to load the `weave-agent` skill and read declared `inputs`), plus only the additional built-in tools required by the role (omit `run_command` unless shell execution is needed). **NEVER** list `call_mcp_tool` or `weave__*` in `tools:` (`inheritMcp: true` grants MCP access automatically).'
+    : `Always include \`${tools.read}\` (required to load the \`weave-agent\` ${protocolNoun} and read declared \`inputs\`), plus only the additional built-in tools required by the role (omit \`${tools.shell}\` unless shell execution is needed)${mcp.style === 'wrapper' ? '' : `, along with \`${mcpToolRef('weave_verify')}\` and \`${mcpToolRef('weave_update')}\``}.`;
+
+  const authoringAgentZeroBoilerplate = isAgy
+    ? 'Never write `call_mcp_tool` instructions or JSON schemas in agent definitions; `weave-agent` handles all status tool calls automatically.'
+    : `Never write raw \`${mcp.serverName}\` MCP tool call instructions or JSON schemas in agent definitions; \`weave-agent\` handles all status tool calls automatically.`;
+
+  const authoringAgentExampleAFrontmatter = isAgy
+    ? [
+        '---',
+        'name: stage1_writer',
+        'description: Writes age-calibrated articles for assigned topics',
+        'model: flash',
+        'subagent: true',
+        'inheritCustomizations: true',
+        'inheritMcp: true',
+        'skills:',
+        '  - weave-agent',
+        'tools:',
+        '  - view_file',
+        '  - write_to_file',
+        '---'
+      ].join('\n')
+    : [
+        '---',
+        'name: stage1_writer',
+        'description: Writes age-calibrated articles for assigned topics',
+        `model: ${models.fast}`,
+        'subagent: true',
+        ...workerSkillLines,
+        'tools:',
+        `  - ${tools.read}`,
+        `  - ${tools.write}`,
+        ...workerMcpToolLines,
+        '---'
+      ].join('\n');
+
+  const authoringAgentExampleBFrontmatter = isAgy
+    ? [
+        '---',
+        'name: stage2_illustrator',
+        'description: Generates an illustration from the markdown image placeholder',
+        'model: flash',
+        'subagent: true',
+        'inheritCustomizations: true',
+        'inheritMcp: true',
+        'skills:',
+        '  - weave-agent',
+        'tools:',
+        '  - view_file',
+        '  - generate_image',
+        '---'
+      ].join('\n')
+    : [
+        '---',
+        'name: stage2_illustrator',
+        'description: Generates an illustration from the markdown image placeholder',
+        `model: ${models.fast}`,
+        'subagent: true',
+        ...workerSkillLines,
+        'tools:',
+        `  - ${tools.read}`,
+        `  - ${tools.shell}`,
+        ...workerMcpToolLines,
+        '---'
+      ].join('\n');
+
+  const authoringTriggerRulesDir = isAgy ? '.agent/rules' : targets.protocolsDir.replace(/\\/g, '/');
+  const authoringOrchTriggerMoveSection = isAgy
+    ? [
+        'Because Antigravity blocks writing directly to `.agent/rules/`, write `orchestrator_trigger.md` to the workspace root and include this `[!CAUTION]` alert in your final chat response:',
+        '',
+        '```markdown',
+        '> [!CAUTION]',
+        '> 🔴 **IMPORTANT — MANUAL STEP REQUIRED TO ACTIVATE PIPELINE**',
+        '> Move `orchestrator_trigger.md` into `.agent/rules/orchestrator_trigger.md`:',
+        '> ```powershell',
+        '> New-Item -ItemType Directory -Force -Path .agent/rules | Out-Null; Copy-Item -Force orchestrator_trigger.md .agent/rules/orchestrator_trigger.md',
+        '> ```',
+        '```'
+      ].join('\n')
+    : [
+        `Write \`orchestrator_trigger.md\` to the workspace root (or install it into \`${authoringTriggerRulesDir}/\`) so workspace trigger routing activates automatically:`,
+        '',
+        '```bash',
+        `mkdir -p ${authoringTriggerRulesDir} && cp orchestrator_trigger.md ${authoringTriggerRulesDir}/orchestrator_trigger.md`,
+        '```'
+      ].join('\n');
+
+  const authoringOrchIdleResumeNote = isAgy
+    ? '(kept idle upon completion—never `kill`ed—so child worker conversations remain alive for surgical `send_message` edits)'
+    : revision.mode === 'resume'
+      ? `(kept idle upon completion so child worker sessions remain alive for surgical ${resumeActionVerb} edits)`
+      : '(preserving completed stage directories on disk so child worker sandboxes remain intact for surgical stateless revisions)';
+
+  const authoringOrchZeroCopyGate = isAgy
+    ? '**Zero-Copy User Review Gates**: **Never** instruct the orchestrator to call `read_file` + `write_file` to copy or rewrite full stage deliverables through LLM context (into `<appDataDir>/brain/...` or chat) at review gates. Declare only the promoted deliverable name (e.g. `Present <NN>_<stage_output>.md for approval via WeaveMX and a direct ${RUN_DIR} link`); at runtime, the orchestrator surfaces `[WeaveMX](sidecar://weavemx/panel/)`, `[weave.md](file://<workspace_root>/runs/<context_slug>/weave.md)`, and a clickable `${RUN_DIR}/<NN>_<stage_output>.md` link (or uses zero-token Node.js `mirror_to` if an external mirror path is explicitly required).'
+    : `**Zero-Copy User Review Gates**: **Never** instruct the orchestrator to call \`${primaryAltRead}\` + \`${primaryAltWrite}\` to copy or rewrite full stage deliverables through LLM context into scratch artifacts or chat at review gates. Declare only the promoted deliverable name (e.g. \`Present <NN>_<stage_output>.md for approval via WeaveMX and a direct \${RUN_DIR} link\`); at runtime, the orchestrator surfaces ${uiTrackerGateSurface} and a clickable \`\${RUN_DIR}/<NN>_<stage_output>.md\` link (or uses zero-token Node.js \`mirror_to\` if an external mirror path is explicitly required).`;
+
+  const authoringOrchRevisionVsReset = isAgy
+    ? '**In-Place Revisions vs. Stateless Reset Rounds**: Default to `send_message` to the existing `<agent_id>` (with a max iteration cap, e.g. max 2 cycles) for stateful workers such as writers that need prior context to apply patches. For stateless / cold-eyes review rounds (e.g. reviewers, critics, or auditors that should evaluate a revised artifact without Round 1 bias), explicitly instruct `reset <agent_id>` before re-running it in `## Execution` (e.g. *"reset reviewer before Round 2"*). At runtime, the orchestrator calls `weave_init({"dir": "<abs_agent_dir>", "reset": true})` (wiping prior deliverables and scratch files while preserving `instructions_file`, `inputs`, and `outputs`), spawns a fresh `invoke_subagent` instead of `send_message`, and persists the new `conversation_id`.'
+    : revision.mode === 'resume'
+      ? `**In-Place Revisions vs. Stateless Reset Rounds**: Default to ${resumeActionVerb} to the existing \`<agent_id>\` (with a max iteration cap, e.g. max 2 cycles) for stateful workers such as writers that need prior context to apply patches. For stateless / cold-eyes review rounds (e.g. reviewers, critics, or auditors that should evaluate a revised artifact without Round 1 bias), explicitly instruct \`reset <agent_id>\` before re-running it in \`## Execution\` (e.g. *"reset reviewer before Round 2"*). At runtime, the orchestrator calls \`weave_init({"dir": "<abs_agent_dir>", "reset": true})\` (wiping prior deliverables and scratch files while preserving \`instructions_file\`, \`inputs\`, and \`outputs\`), spawns a fresh \`${tools.subagent}\` instead of resuming, and persists the new \`${revision.handleKey}\`.`
+      : `**In-Place Revisions vs. Stateless Reset Rounds**: Default to stateless disk-backed re-dispatch via \`${tools.subagent}\` into the existing \`<agent_id>\` working directory (with a max iteration cap, e.g. max 2 cycles) for workers such as writers that update prior deliverables in place. For clean-slate / cold-eyes review rounds (e.g. reviewers, critics, or auditors that should evaluate a revised artifact without Round 1 scratch artifacts), explicitly instruct \`reset <agent_id>\` before re-running it in \`## Execution\` (e.g. *"reset reviewer before Round 2"*). At runtime, the orchestrator calls \`weave_init({"dir": "<abs_agent_dir>", "reset": true})\` (wiping prior deliverables and scratch files while preserving \`instructions_file\`, \`inputs\`, and \`outputs\`) before spawning a fresh \`${tools.subagent}\`.`;
+
+  const authoringTemplateRouteFeedback = isAgy
+    ? 'via `send_message`'
+    : revision.mode === 'resume'
+      ? `via ${resumeActionVerb}`
+      : `via \`${tools.subagent}\` in its existing working directory`;
+
+  const authoringRevisionResearchDispatch = isAgy
+    ? 'batch-dispatch a dedicated read-only `research` subagent (`TypeName: "research"`, `Model: "inherit"`) to:'
+    : `batch-dispatch a dedicated read-only research subagent via \`${tools.subagent}\` (model \`"${models.inherit}"\`) to:`;
+
   const context = {
     // Signatures from src/tool_schemas.mjs
     SIG_WEAVE_INIT: COMPACT_TOOL_SIGNATURES.weave_init,
@@ -686,6 +873,7 @@ export function buildTemplateContext(config) {
     READ_TOOL: tools.read,
     WRITE_TOOL: tools.write,
     SHELL_TOOL: tools.shell,
+    SUBAGENT_TOOL: tools.subagent,
     SHELL_NOTE: tools.shellNote || '',
     READ_TOOLS_SLASH: readSlash,
     ALT_READ_TOOLS_SLASH: altReadSlash,
@@ -703,6 +891,19 @@ export function buildTemplateContext(config) {
     UI_TRACKER_EXEC_SURFACE: uiTrackerExecSurface,
     ORCH_ANNOUNCE_TRACKER: orchAnnounceTracker,
     AUTHORING_MODEL_GUIDANCE: authoringModelGuidance,
+    AUTHORING_HARNESS_LABEL: authoringHarnessLabel,
+    AUTHORING_AGENT_FRONTMATTER_BLOCK: authoringAgentFrontmatterBlock,
+    AUTHORING_AGENT_TOOLS_CONSTRAINT: authoringAgentToolsConstraint,
+    AUTHORING_AGENT_ZERO_BOILERPLATE: authoringAgentZeroBoilerplate,
+    AUTHORING_AGENT_EXAMPLE_A_FRONTMATTER: authoringAgentExampleAFrontmatter,
+    AUTHORING_AGENT_EXAMPLE_B_FRONTMATTER: authoringAgentExampleBFrontmatter,
+    AUTHORING_TRIGGER_RULES_DIR: authoringTriggerRulesDir,
+    AUTHORING_ORCH_TRIGGER_MOVE_SECTION: authoringOrchTriggerMoveSection,
+    AUTHORING_ORCH_IDLE_RESUME_NOTE: authoringOrchIdleResumeNote,
+    AUTHORING_ORCH_ZEROCOPY_GATE: authoringOrchZeroCopyGate,
+    AUTHORING_ORCH_REVISION_VS_RESET: authoringOrchRevisionVsReset,
+    AUTHORING_TEMPLATE_ROUTE_FEEDBACK: authoringTemplateRouteFeedback,
+    AUTHORING_REVISION_RESEARCH_DISPATCH: authoringRevisionResearchDispatch,
 
     // Agent & Orchestrator protocol clauses
     PROVISIONER_INVOKE_CALL: provisionerInvokeCall,
@@ -864,10 +1065,24 @@ export function resolveProtocolRelativePath(targets, protocolName) {
 }
 
 /**
- * Renders all protocol and control-plane agent files in memory for a validated harness config.
+ * Computes the relative output path for a `weave-authoring` reference playbook.
+ * @param {Record<string, any>} targets
+ * @param {string} fileName
+ * @returns {string}
+ */
+export function resolveAuthoringReferenceRelativePath(targets, fileName) {
+  const base = targets.protocolsDir.replace(/\\/g, '/');
+  if (targets.protocolFormat === 'skill') {
+    return `${base}/weave-authoring/references/${fileName}`;
+  }
+  return `${base}/references/${fileName}`;
+}
+
+/**
+ * Renders all protocol, reference playbook, and control-plane agent files in memory for a validated harness config.
  * @param {Record<string, any>} config
  * @param {{ templatesDir: string, eol?: '\n'|'\r\n' }} options
- * @returns {Array<{ relativePath: string, content: string, kind: 'protocol'|'agent', name: string, requiredMcpTools: string[] }>}
+ * @returns {Array<{ relativePath: string, content: string, kind: 'protocol'|'reference'|'agent', name: string, requiredMcpTools: string[] }>}
  */
 export function renderHarnessFiles(config, { templatesDir, eol }) {
   validateHarnessConfig(config);
@@ -887,6 +1102,20 @@ export function renderHarnessFiles(config, { templatesDir, eol }) {
       kind: 'protocol',
       name: spec.name,
       requiredMcpTools: [...spec.requiredMcpTools]
+    });
+  }
+
+  for (const refSpec of AUTHORING_REFERENCE_SPECS) {
+    const tmplPath = path.join(templatesDir, refSpec.templateFile);
+    const raw = fs.readFileSync(tmplPath, 'utf8');
+    const targetEol = eol || (raw.includes('\r\n') ? '\r\n' : '\n');
+    const content = renderTemplate(raw, context, targetEol);
+    renderedFiles.push({
+      relativePath: resolveAuthoringReferenceRelativePath(config.targets, refSpec.fileName),
+      content,
+      kind: 'reference',
+      name: refSpec.name,
+      requiredMcpTools: []
     });
   }
 
@@ -919,7 +1148,7 @@ export function renderHarnessFiles(config, { templatesDir, eol }) {
  * and cross-harness isolation (no Antigravity-exclusive identifiers leaking into other harnesses).
  *
  * @param {Record<string, any>} config
- * @param {Array<{ relativePath: string, content: string, kind: 'protocol'|'agent', name: string, requiredMcpTools: string[] }>} renderedFiles
+ * @param {Array<{ relativePath: string, content: string, kind: 'protocol'|'reference'|'agent', name: string, requiredMcpTools: string[] }>} renderedFiles
  * @returns {{ verified: true, harnessId: string, fileCount: number }}
  */
 export function verifyGeneratedAdapter(config, renderedFiles) {
@@ -951,41 +1180,47 @@ export function verifyGeneratedAdapter(config, renderedFiles) {
       );
     }
 
-    const { frontmatter, body } = parseAdapterFrontmatter(file.content);
-    if (!body || !body.trim()) {
-      throw new Error(`CRITICAL: Empty markdown body in '${file.relativePath}' for harness '${config.id}'.`);
-    }
+    if (file.kind === 'reference') {
+      if (!file.content || !file.content.trim()) {
+        throw new Error(`CRITICAL: Empty markdown body in '${file.relativePath}' for harness '${config.id}'.`);
+      }
+    } else {
+      const { frontmatter, body } = parseAdapterFrontmatter(file.content);
+      if (!body || !body.trim()) {
+        throw new Error(`CRITICAL: Empty markdown body in '${file.relativePath}' for harness '${config.id}'.`);
+      }
 
-    if (file.kind === 'protocol') {
-      const fmt = config.targets.protocolFormat;
-      if (fmt === 'skill') {
+      if (file.kind === 'protocol') {
+        const fmt = config.targets.protocolFormat;
+        if (fmt === 'skill') {
+          if (frontmatter.name !== file.name) {
+            throw new Error(
+              `CRITICAL: Skill frontmatter name mismatch in '${file.relativePath}': expected '${file.name}', got '${String(frontmatter.name)}'.`
+            );
+          }
+          assertNonEmptyString(frontmatter.description, `${file.relativePath} frontmatter.description`);
+        } else if (fmt === 'mdc') {
+          assertNonEmptyString(frontmatter.description, `${file.relativePath} frontmatter.description`);
+          if (typeof frontmatter.alwaysApply !== 'boolean') {
+            throw new Error(`CRITICAL: Cursor .mdc rule '${file.relativePath}' must set boolean 'alwaysApply'.`);
+          }
+        } else {
+          assertNonEmptyString(frontmatter.trigger, `${file.relativePath} frontmatter.trigger`);
+          assertNonEmptyString(frontmatter.description, `${file.relativePath} frontmatter.description`);
+        }
+      } else {
         if (frontmatter.name !== file.name) {
           throw new Error(
-            `CRITICAL: Skill frontmatter name mismatch in '${file.relativePath}': expected '${file.name}', got '${String(frontmatter.name)}'.`
+            `CRITICAL: Agent frontmatter name mismatch in '${file.relativePath}': expected '${file.name}', got '${String(frontmatter.name)}'.`
           );
         }
         assertNonEmptyString(frontmatter.description, `${file.relativePath} frontmatter.description`);
-      } else if (fmt === 'mdc') {
-        assertNonEmptyString(frontmatter.description, `${file.relativePath} frontmatter.description`);
-        if (typeof frontmatter.alwaysApply !== 'boolean') {
-          throw new Error(`CRITICAL: Cursor .mdc rule '${file.relativePath}' must set boolean 'alwaysApply'.`);
+        if (frontmatter.subagent !== true) {
+          throw new Error(`CRITICAL: Control-plane agent '${file.relativePath}' must set 'subagent: true'.`);
         }
-      } else {
-        assertNonEmptyString(frontmatter.trigger, `${file.relativePath} frontmatter.trigger`);
-        assertNonEmptyString(frontmatter.description, `${file.relativePath} frontmatter.description`);
-      }
-    } else {
-      if (frontmatter.name !== file.name) {
-        throw new Error(
-          `CRITICAL: Agent frontmatter name mismatch in '${file.relativePath}': expected '${file.name}', got '${String(frontmatter.name)}'.`
-        );
-      }
-      assertNonEmptyString(frontmatter.description, `${file.relativePath} frontmatter.description`);
-      if (frontmatter.subagent !== true) {
-        throw new Error(`CRITICAL: Control-plane agent '${file.relativePath}' must set 'subagent: true'.`);
-      }
-      if (!Array.isArray(frontmatter.tools) || frontmatter.tools.length === 0) {
-        throw new Error(`CRITICAL: Control-plane agent '${file.relativePath}' must declare non-empty 'tools'.`);
+        if (!Array.isArray(frontmatter.tools) || frontmatter.tools.length === 0) {
+          throw new Error(`CRITICAL: Control-plane agent '${file.relativePath}' must declare non-empty 'tools'.`);
+        }
       }
     }
 

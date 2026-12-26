@@ -83,7 +83,7 @@ test('Cursor Installer (#25) - Happy Path: installs valid .mdc rules, agents, an
     const res = installCursorAdapter({ repoRoot: REPO_ROOT, targetDir: tmpTarget });
     assert.equal(res.harnessId, 'cursor');
     assert.equal(res.mcpStatus, 'created');
-    assert.equal(res.adapterFiles.length, 7);
+    assert.equal(res.adapterFiles.length, 13);
 
     const expectedRules = [
       '.cursor/rules/weave-orchestrator.mdc',
@@ -102,6 +102,28 @@ test('Cursor Installer (#25) - Happy Path: installs valid .mdc rules, agents, an
       assert.ok(body.trim().length > 0);
       assert.doesNotMatch(content, /\{\{[^}]*\}\}/);
 
+      for (const agyToken of AGY_EXCLUSIVE_IDENTIFIERS) {
+        const isIdent = /^[A-Za-z_][A-Za-z0-9_]*$/.test(agyToken);
+        const leaked = isIdent
+          ? new RegExp(`\\b${agyToken}\\b`).test(content)
+          : content.includes(agyToken);
+        assert.equal(leaked, false, `Antigravity identifier '${agyToken}' leaked into ${rel}`);
+      }
+    }
+
+    const expectedAuthoringRefs = [
+      '.cursor/rules/references/authoring_agent.md',
+      '.cursor/rules/references/authoring_orchestrator.md',
+      '.cursor/rules/references/authoring_parallelization.md',
+      '.cursor/rules/references/authoring_verification.md',
+      '.cursor/rules/references/authoring_revision.md',
+      '.cursor/rules/references/authoring_ui.md'
+    ];
+    for (const rel of expectedAuthoringRefs) {
+      const abs = path.join(tmpTarget, rel);
+      assert.equal(fs.existsSync(abs), true, `Expected authoring reference '${rel}' to be installed`);
+      const content = fs.readFileSync(abs, 'utf8');
+      assert.doesNotMatch(content, /\{\{[^}]*\}\}/);
       for (const agyToken of AGY_EXCLUSIVE_IDENTIFIERS) {
         const isIdent = /^[A-Za-z_][A-Za-z0-9_]*$/.test(agyToken);
         const leaked = isIdent
@@ -255,6 +277,7 @@ test('Cursor Installer CLI (#25) - Happy & Failure Paths: --help, --dry-run, pos
       encoding: 'utf8'
     });
     assert.match(posOut, /Rules\s+\(5\)/);
+    assert.match(posOut, /Refs\s+\(6\)/);
     assert.match(posOut, /Agents\s+\(2\)/);
     assert.equal(fs.existsSync(path.join(posDir, '.cursor', 'mcp.json')), true);
 

@@ -1,0 +1,80 @@
+# Authoring Guide: WeaveMX Agents
+
+Store all agent definitions **flat** at `{{WORKER_AGENTS_DIR}}/<agent_name>.md` (never in nested stage subdirectories, as {{AUTHORING_HARNESS_LABEL}} only discovers native custom subagents directly inside `{{WORKER_AGENTS_DIR}}/*.md`). For multi-stage pipelines, prefix `<agent_name>` with the stage identifier (e.g. `{{WORKER_AGENTS_DIR}}/stage1_director.md` with `name: stage1_director`). The filename stem MUST match the `name:` field in YAML frontmatter.
+
+---
+
+## 🎯 1. Standard Frontmatter & Binding Contract
+
+```yaml
+{{AUTHORING_AGENT_FRONTMATTER_BLOCK}}
+```
+
+* **`tools:` Constraint**: {{AUTHORING_AGENT_TOOLS_CONSTRAINT}}
+* **Mandatory Prompt Binding Statement**: Place this exact line near the top of the prompt body (right after the agent title and 1-sentence role summary):
+  ```markdown
+  Operate as a WeaveMX agent. You MUST use the `weave-agent` {{PROTOCOL_NOUN}} to manage your status and lifecycle at every step.
+  ```
+* **Zero Tool Boilerplate**: {{AUTHORING_AGENT_ZERO_BOILERPLATE}}
+
+---
+
+## 🪜 2. Role Specifics, Inputs, Tasks & Lifecycle Structure
+
+1. **`# Role Specifics`**:
+   - Always declare `* **Output Target**: Save your finalized <type> to <filename_or_list>.` (supports a single filename, an explicit list of fixed known files such as `article.md` and `illustration.png`, or a wildcard pattern like `segment_*.md` **strictly** for genuinely dynamic collections whose exact filenames or count are determined at runtime—**never** use wildcards such as `*.md` or `*` as a shorthand for fixed known files).
+   - **Flexible Input References**: Agents do not require a rigid `# Inputs` section. They refer to inputs directly by filename (e.g. `draft.md`, mapped from `- draft.md: 01_draft.md` in the orchestrator) or relative path (`weave-agent`'s `weave_verify` returns the resolved absolute paths for all declared `inputs` on Turn 1). Avoid inventing redundant descriptive titles.
+   - Never mention `weave.md`, `weave_verify`, or "staged copies" in `# Role Specifics`.
+2. **Multi-Task Agents (`# Tasks` & `# Lifecycle`)**:
+   - Declare each step as `## Task: <NN>_<short_slug>` (lowercase snake_case, zero-padded `01_`, `02_`, 1–2 words max so UI badges do not truncate).
+   - List the execution sequence or branching rules under `# Lifecycle`.
+3. **Single-Purpose Agents**: Omit `# Tasks` and `# Lifecycle` when the role performs a single atomic action.
+4. **Concise 1-Line Chat Acknowledgments (Zero Prose Recap)**:
+   - Require workers to write all detailed findings, critiques, and deliverables strictly to their declared output file(s) and `weave.md`. Never instruct an agent to paste, summarize, or recap its report in chat.
+   - `weave-agent` enforces a 1-line final chat response (e.g. `COMPLETED: <agent_id> | verdict: PASS | outputs: [audit_report.md]`, or `COMPLETED: <agent_id> | outputs: [draft.md]`). For audit/review agents, instruct the agent to record an explicit `PASS` or `FAIL` verdict in its output file and `weave_update` `progress` (`verdict: PASS` / `verdict: FAIL`).
+   - **Exception for Emitted Handoff Parameters ($P_{\text{out}}$)**: Only when a stage explicitly requires an agent to return scalar/structured runtime handoff parameters ($P_{\text{out}}$, such as `track_queries` emitted before pausing for peer sourcing) may the agent instructions specify returning that compact $P_{\text{out}}$ block beneath the 1-line status header.
+
+---
+
+## ✍️ 3. Templates
+
+### Example A: Multi-Task Agent (`{{WORKER_AGENTS_DIR}}/stage1_writer.md`)
+```markdown
+{{AUTHORING_AGENT_EXAMPLE_A_FRONTMATTER}}
+
+# Writer Agent
+
+You write age-calibrated articles within your dedicated working directory.
+
+Operate as a WeaveMX agent. You MUST use the `weave-agent` {{PROTOCOL_NOUN}} to manage your status and lifecycle at every step.
+
+# Role Specifics
+* **Output Target**: Save your completed prose to `draft.md`.
+
+# Tasks
+
+## Task: 01_concepts
+Identify core concepts and calibrate vocabulary for the target age provided in your prompt.
+
+## Task: 02_draft
+Write the article adhering to the target word count and save to `draft.md`.
+
+# Lifecycle
+Tasks are executed sequentially:
+1. `01_concepts`
+2. `02_draft`
+```
+
+### Example B: Single-Purpose Agent Reading `inputs` (`{{WORKER_AGENTS_DIR}}/stage2_illustrator.md`)
+```markdown
+{{AUTHORING_AGENT_EXAMPLE_B_FRONTMATTER}}
+
+# Illustrator Agent
+
+You extract the illustration prompt from `draft.md` (bound via `draft.md: 01_draft.md`) and generate `illustration.png`.
+
+Operate as a WeaveMX agent. You MUST use the `weave-agent` {{PROTOCOL_NOUN}} to manage your status and lifecycle at every step.
+
+# Role Specifics
+* **Output Target**: Save your visual asset to `illustration.png` (outputs: `["illustration.png"]`).
+```

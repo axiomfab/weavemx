@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { parseFrontmatter, serializeStatus, ALLOWED_FRONTMATTER_KEYS } from './frontmatter.mjs';
@@ -291,8 +292,13 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
 
   if (resolvedReset) {
     const cleanRawTarget = targetDir.replace(/[\\/]+$/, '') || targetDir;
-    if (fs.existsSync(cleanRawTarget) && fs.lstatSync(cleanRawTarget).isSymbolicLink()) {
-      throw new Error(`CRITICAL: Refusing to reset symlinked directory: ${resolvedDir}`);
+    const osTmpRoot = path.resolve(os.tmpdir());
+    let ancestorCur = cleanRawTarget;
+    while (ancestorCur && ancestorCur !== path.dirname(ancestorCur) && path.resolve(ancestorCur) !== osTmpRoot) {
+      if (fs.existsSync(ancestorCur) && fs.lstatSync(ancestorCur).isSymbolicLink()) {
+        throw new Error(`CRITICAL: Refusing to reset symlinked directory: ${resolvedDir}`);
+      }
+      ancestorCur = path.dirname(ancestorCur);
     }
     assertNotSymlinkStatusFile(statusPath);
     if (!fs.existsSync(statusPath) || !fs.statSync(statusPath).isFile()) {
@@ -310,6 +316,33 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
     if (existingFm.type === 'orchestrator' || (hasExplicitType && explicitType === 'orchestrator')) {
       throw new Error(`CRITICAL: Refusing to reset orchestrator weave.md in ${resolvedDir}; reset: true is restricted to agent workspaces.`);
     }
+    if (
+      typeof existingFm.status !== 'string' ||
+      !existingFm.status.trim() ||
+      (existingFm.type !== undefined && existingFm.type !== 'agent')
+    ) {
+      throw new Error(`CRITICAL: Refusing to reset non-agent weave.md in ${resolvedDir}; existing weave.md must be a valid WeaveMX agent manifest.`);
+    }
+
+    // Refuse reset if directory contains stage subtrees, an agents/ container, or nested .git / child weave.md files
+    const hasProtectedSubtree = (dirToScan, isRoot = false) => {
+      const entries = fs.readdirSync(dirToScan, { withFileTypes: true });
+      for (const ent of entries) {
+        if (ent.name === '.git') return true;
+        if (!isRoot && ent.name.toLowerCase() === 'weave.md') return true;
+        if (isRoot && (ent.name === 'agents' || STAGE_DIR_REGEX.test(ent.name)) && ent.isDirectory()) {
+          return true;
+        }
+        if (ent.isDirectory()) {
+          if (hasProtectedSubtree(path.join(dirToScan, ent.name), false)) return true;
+        }
+      }
+      return false;
+    };
+    if (hasProtectedSubtree(resolvedDir, true)) {
+      throw new Error(`CRITICAL: Refusing to reset non-leaf or repository-containing directory: ${resolvedDir}`);
+    }
+
     if (existingFm.type === 'agent') {
       snapType = 'agent';
     }
@@ -820,11 +853,16 @@ function inspectAgentOutputsForBatch(resolvedDir, outputsToCheck, requireOnDisk,
   const missingOutputs = [];
   const localTextFiles = [];
 
+  const canonicalDir = path.resolve(resolvedDir);
+  const ownWeaveLower = path.join(canonicalDir, 'weave.md').toLowerCase();
+
   for (const item of normalized) {
     const { name: localPart, rawPath: targetPart } = parseInputEntry(item);
     const displayLabel = localPart || targetPart;
     const localPattern = substitutePathVariables(localPart !== null ? localPart : targetPart, roots);
-    const localMatches = expandPathPattern(resolvedDir, localPattern);
+    const localMatches = expandPathPattern(resolvedDir, localPattern).filter(
+      (m) => path.resolve(m).toLowerCase() !== ownWeaveLower && path.basename(m).toLowerCase() !== 'weave.md'
+    );
 
     for (const m of localMatches) {
       if (/\.(md|txt)$/i.test(m) && fs.existsSync(m) && fs.statSync(m).isFile()) {

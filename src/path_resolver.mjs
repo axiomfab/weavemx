@@ -443,7 +443,15 @@ export function verifyOutputFiles(resolvedDir, outputs) {
         throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
       }
 
-      const localMatches = expandPathPattern(canonicalAgentDir, subLocal);
+      const isWeaveManifestPath = (p) => path.basename(p).toLowerCase() === 'weave.md';
+      if (!isTargetDir && isWeaveManifestPath(absTarget)) {
+        throw new Error(`CRITICAL: Promoted output target '${targetPart}' cannot overwrite a WeaveMX weave.md manifest.`);
+      }
+      if (isWeaveManifestPath(subLocal)) {
+        throw new Error(`CRITICAL: Local output '${localPart}' cannot reference weave.md.`);
+      }
+
+      const localMatches = expandPathPattern(canonicalAgentDir, subLocal).filter((m) => !isWeaveManifestPath(m));
       for (const src of localMatches) {
         if (!isPathWithinRoot(src, canonicalAgentDir, false)) {
           throw new Error(`CRITICAL: Local output '${localPart}' resolves outside agent working directory: ${canonicalAgentDir}`);
@@ -451,7 +459,10 @@ export function verifyOutputFiles(resolvedDir, outputs) {
       }
 
       if (localMatches.length === 0) {
-        const directMatches = expandPathPattern(canonicalAgentDir, subTarget);
+        const directProbe = isTargetDir ? path.join(absTarget, path.basename(subLocal)) : subTarget;
+        const directMatches = expandPathPattern(canonicalAgentDir, directProbe).filter(
+          (m) => !isWeaveManifestPath(m) && (!isTargetDir || path.resolve(m) !== path.resolve(absTarget))
+        );
         if (directMatches.length > 0) {
           for (const dm of directMatches) {
             if (!isAllowedTargetFile(dm)) {
@@ -470,6 +481,9 @@ export function verifyOutputFiles(resolvedDir, outputs) {
           fs.mkdirSync(absTarget, { recursive: true });
           for (const src of localMatches) {
             const dest = path.join(absTarget, path.basename(src));
+            if (isWeaveManifestPath(dest)) {
+              throw new Error(`CRITICAL: Promoted output target '${targetPart}' cannot overwrite a WeaveMX weave.md manifest.`);
+            }
             if (!isAllowedTargetFile(dest)) {
               throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
             }
@@ -504,6 +518,9 @@ export function verifyOutputFiles(resolvedDir, outputs) {
               m && m[groupIdx] !== undefined ? m[groupIdx++] : ''
             );
             const dest = path.join(targetDir, destBase);
+            if (isWeaveManifestPath(dest)) {
+              throw new Error(`CRITICAL: Promoted output target '${targetPart}' cannot overwrite a WeaveMX weave.md manifest.`);
+            }
             if (!isAllowedTargetFile(dest)) {
               throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
             }
@@ -525,6 +542,9 @@ export function verifyOutputFiles(resolvedDir, outputs) {
         const src = localMatches[0];
         const srcStat = fs.statSync(src);
         const dest = (isTargetDir && srcStat.isFile()) ? path.join(absTarget, path.basename(src)) : absTarget;
+        if (isWeaveManifestPath(dest)) {
+          throw new Error(`CRITICAL: Promoted output target '${targetPart}' cannot overwrite a WeaveMX weave.md manifest.`);
+        }
         if (!isAllowedTargetFile(dest)) {
           throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
         }
@@ -535,14 +555,18 @@ export function verifyOutputFiles(resolvedDir, outputs) {
         allMatches.push(dest);
       }
     } else {
+      const isWeaveManifestPath = (p) => path.basename(p).toLowerCase() === 'weave.md';
       const substituted = substitutePathVariables(targetPart, roots);
+      if (isWeaveManifestPath(substituted)) {
+        throw new Error(`CRITICAL: Output path '${targetPart}' cannot reference a WeaveMX weave.md manifest.`);
+      }
       const probeBare = path.isAbsolute(substituted)
         ? path.resolve(substituted)
         : path.resolve(canonicalAgentDir, substituted.replace(/\*/g, '_wildcard_'));
       if (!isAllowedTargetFile(probeBare)) {
         throw new Error(`CRITICAL: Output path '${targetPart}' resolves outside workspace sandbox boundary.`);
       }
-      const matches = expandPathPattern(canonicalAgentDir, substituted);
+      const matches = expandPathPattern(canonicalAgentDir, substituted).filter((m) => !isWeaveManifestPath(m));
       if (matches.length === 0) {
         const targetPath = path.isAbsolute(substituted) ? substituted : path.join(canonicalAgentDir, substituted);
         throw new Error(`CRITICAL: Output file does not exist on disk: ${targetPath}`);

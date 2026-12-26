@@ -1320,3 +1320,70 @@ test('weaveRead Sandbox Guard (Issue #58) - restricts mirrorTo strictly to orche
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Reset & Wildcard weave.md Guards (Issue #61) - refuses reset on plain docs, symlinked ancestors, and stage/child trees, and excludes weave.md from *.md outputs', () => {
+  const tmp = createTempDir();
+  try {
+    // 1. Frontmatter-less weave.md doc must NOT be wiped by reset: true
+    const docsDir = path.join(tmp, 'docs');
+    fs.mkdirSync(docsDir, { recursive: true });
+    fs.writeFileSync(path.join(docsDir, 'weave.md'), '# Plain Documentation About Weave\n\nDo not delete.\n', 'utf-8');
+    fs.writeFileSync(path.join(docsDir, 'important.md'), 'Precious content', 'utf-8');
+    assert.throws(
+      () => statusInit(docsDir, { reset: true }),
+      /CRITICAL: Refusing to reset non-agent weave\.md/
+    );
+    assert.equal(fs.existsSync(path.join(docsDir, 'important.md')), true);
+
+    // 2. Symlinked ancestor directory must NOT be wiped by reset: true
+    const realParent = path.join(tmp, 'real_parent');
+    const realLeaf = path.join(realParent, 'worker');
+    statusInit(realLeaf, 'agent', 'initialized');
+    fs.writeFileSync(path.join(realLeaf, 'draft.md'), 'keep', 'utf-8');
+    const symlinkParent = path.join(tmp, 'symlink_parent');
+    fs.symlinkSync(realParent, symlinkParent, 'dir');
+    assert.throws(
+      () => statusInit(path.join(symlinkParent, 'worker'), { reset: true }),
+      /CRITICAL: Refusing to reset symlinked directory/
+    );
+    assert.equal(fs.existsSync(path.join(realLeaf, 'draft.md')), true);
+
+    // 3. Stage / parent directory containing agents/ or child weave.md must NOT be wiped
+    const accidentalStage = path.join(tmp, 'runs', 'show_61', 'stage01_setup');
+    const nestedWorker = path.join(accidentalStage, 'agents', 'writer');
+    statusInit(accidentalStage, 'agent', 'initialized');
+    statusInit(nestedWorker, 'agent', 'initialized');
+    assert.throws(
+      () => statusInit(accidentalStage, { reset: true }),
+      /CRITICAL: Refusing to reset non-leaf or repository-containing directory/
+    );
+    assert.equal(fs.existsSync(path.join(nestedWorker, 'weave.md')), true);
+
+    // 4. Wildcard *.md output must NOT match agent's own weave.md or overwrite orchestrator <RUN_DIR>/weave.md
+    const runDir = path.join(tmp, 'runs', 'show_wild');
+    const wildWorker = path.join(runDir, 'stage01_setup', 'agents', 'wild_writer');
+    fs.mkdirSync(path.join(runDir, 'stage01_setup'), { recursive: true });
+    statusInit(runDir, 'orchestrator', 'stage01_setup/in_progress');
+    statusInit(wildWorker, {
+      type: 'agent',
+      status: 'initialized',
+      outputs: ['*.md: ${RUN_DIR}/']
+    });
+
+    // Zero deliverables written yet: weave.md alone must NOT satisfy *.md!
+    assert.throws(
+      () => statusUpdate(wildWorker, 'completed', 'Done without writing files'),
+      /Output file does not exist on disk/
+    );
+
+    // Write actual deliverable article.md: promotes article.md while leaving orchestrator <RUN_DIR>/weave.md intact!
+    fs.writeFileSync(path.join(wildWorker, 'article.md'), '# Real Article', 'utf-8');
+    statusUpdate(wildWorker, 'completed', 'Wrote article');
+    assert.equal(fs.readFileSync(path.join(runDir, 'article.md'), 'utf-8'), '# Real Article');
+    const orchState = statusRead(runDir);
+    assert.equal(orchState.type, 'orchestrator', 'Master orchestrator weave.md must never be overwritten by worker weave.md');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

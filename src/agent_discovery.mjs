@@ -66,22 +66,23 @@ export function readFrontmatterChunk(filePath, maxBytes = 262144) {
 export function scanForAgents(baseDir) {
   const found = [];
 
-  function scanInsideAgents(agentsDir) {
+  function scanInsideAgents(agentsDir, relPrefix = '') {
     if (!fs.existsSync(agentsDir)) return;
     const entries = fs.readdirSync(agentsDir, { withFileTypes: true });
     for (const ent of entries) {
       if (ent.name === 'node_modules' || ent.name === '.git') continue;
       const fullPath = path.join(agentsDir, ent.name);
       if (ent.isDirectory()) {
+        const nextRel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
         const statusFile = path.join(fullPath, 'weave.md');
         if (fs.existsSync(statusFile) && fs.statSync(statusFile).isFile()) {
           found.push({
-            agent_id: ent.name,
+            agent_id: nextRel,
             dir: fullPath,
             statusFile
           });
         } else {
-          scanInsideAgents(fullPath);
+          scanInsideAgents(fullPath, nextRel);
         }
       }
     }
@@ -95,7 +96,7 @@ export function scanForAgents(baseDir) {
       const full = path.join(current, ent.name);
       if (ent.isDirectory()) {
         if (ent.name === 'agents') {
-          scanInsideAgents(full);
+          scanInsideAgents(full, '');
         } else {
           walk(full);
         }
@@ -103,8 +104,11 @@ export function scanForAgents(baseDir) {
     }
   }
 
-  if (path.basename(baseDir) === 'agents') {
-    scanInsideAgents(baseDir);
+  const baseParts = path.resolve(baseDir).split(path.sep);
+  const agentsIdx = baseParts.lastIndexOf('agents');
+  if (agentsIdx !== -1) {
+    const initialPrefix = baseParts.slice(agentsIdx + 1).join('/');
+    scanInsideAgents(baseDir, initialPrefix);
   } else {
     walk(baseDir);
   }

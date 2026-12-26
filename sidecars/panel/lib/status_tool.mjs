@@ -190,6 +190,7 @@ function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName) {
         return {
           type: 'agent',
           id: rel.replace(/\//g, '_'),
+          relPath: rel,
           name: path.basename(dir),
           filename: path.basename(statusFile),
           frontmatter: fm,
@@ -227,6 +228,7 @@ function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName) {
             children.push({
               type: 'agent',
               id: key,
+              relPath: key,
               name: key,
               filename: ent.name,
               frontmatter: fm,
@@ -262,6 +264,7 @@ function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName) {
     return {
       type: 'group',
       id: rel.replace(/\//g, '_'),
+      relPath: rel,
       name: path.basename(dir),
       children,
       createdAt: getNodeTime({ children })
@@ -276,7 +279,19 @@ function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName) {
   });
   const map = {};
   function indexNode(node) {
-    map[node.id] = node;
+    let key = node.id;
+    if (Object.hasOwn(map, key) && map[key] !== node) {
+      const altKey = node.relPath && !Object.hasOwn(map, node.relPath) ? node.relPath : null;
+      if (altKey) {
+        key = altKey;
+      } else {
+        let suffix = 2;
+        while (Object.hasOwn(map, `${node.id}__${suffix}`)) suffix++;
+        key = `${node.id}__${suffix}`;
+      }
+      node.id = key;
+    }
+    map[key] = node;
     if (node.type === 'group' && node.children) {
       node.children.forEach(indexNode);
     }

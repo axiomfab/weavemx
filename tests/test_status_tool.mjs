@@ -241,3 +241,19 @@ test('Failure Path: resolveAgentOutputs returns null deliverableContent when non
   assert.equal(stageData.missing_batch.deliverableContent, null);
 });
 
+test('Happy Path (Issue #48): readStageAgents preserves both flat act_1_writer and nested act_1/writer without overwriting', () => {
+  const colStage = 'stage06_collision';
+  const flatDir = path.join(testOutputDir, colStage, 'agents', 'act_1_writer');
+  const nestedDir = path.join(testOutputDir, colStage, 'agents', 'act_1', 'writer');
+  fs.mkdirSync(flatDir, { recursive: true });
+  fs.mkdirSync(nestedDir, { recursive: true });
+  fs.writeFileSync(path.join(flatDir, 'weave.md'), '---\ntype: agent\nstatus: completed\noutputs: []\n---\nFlat.', 'utf-8');
+  fs.writeFileSync(path.join(nestedDir, 'weave.md'), '---\ntype: agent\nstatus: in_progress\noutputs: []\n---\nNested.', 'utf-8');
+
+  const stageData = readStageAgents(testShow, colStage, workspaceRoot);
+  const agentValues = Object.entries(stageData)
+    .filter(([k, v]) => k !== '_nodes' && v && v.type === 'agent')
+    .map(([, v]) => v);
+  assert.equal(agentValues.length, 2, 'Both flat and nested agents must remain indexed without collision');
+});
+

@@ -554,7 +554,8 @@ export function weaveVerify(targetDir, expectedId = null) {
   }
   const fileContent = fs.readFileSync(statusPath, 'utf-8');
   const { frontmatter } = parseFrontmatter(fileContent);
-  const agentId = path.basename(resolvedDir);
+  const agentId = deriveBatchAgentId(resolvedDir);
+  const dirBasename = path.basename(resolvedDir);
 
   if (frontmatter.type === 'orchestrator') {
     throw new Error(`CRITICAL: ${resolvedDir} contains the orchestrator weave.md, not an agent workspace. Subagents must pass their own assigned working directory.`);
@@ -563,7 +564,8 @@ export function weaveVerify(targetDir, expectedId = null) {
   if (expectedId !== null && expectedId !== undefined) {
     const normalizedExpected = expectedId.replace(/\\/g, '/');
     const normalizedDir = resolvedDir.replace(/\\/g, '/');
-    const matches = agentId === expectedId ||
+    const matches = agentId === normalizedExpected ||
+      dirBasename === expectedId ||
       normalizedDir.endsWith(`/${normalizedExpected}`) ||
       (frontmatter.instructions_file && String(frontmatter.instructions_file).includes(expectedId));
 

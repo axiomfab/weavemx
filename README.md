@@ -350,7 +350,7 @@ git clone https://github.com/axiomfab/weavemx.git ~/.gemini/config/plugins/weave
 git clone https://github.com/axiomfab/weavemx.git "$HOME/.gemini/config/plugins/weavemx"
 ```
 
-When enabled in Antigravity (`customization://weavemx`), the plugin automatically registers the `weavemx_weave` MCP server (`mcp_config.json`), core skills (`weave-authoring`, `weave-orchestrator`, `weave-agent`), control-plane subagents (`provisioner`, `stage_orchestrator`), and the `WeaveMX` sidecar (`sidecars/panel/`).
+When enabled in Antigravity (`customization://weavemx`), the plugin automatically registers the `weavemx_weave` MCP server (derived from plugin `weavemx` + key `weave` in `mcp_config.json`), core skills (`weave-authoring`, `weave-orchestrator`, `weave-agent`), control-plane subagents (`provisioner`, `stage_orchestrator`), and the `WeaveMX` sidecar (`sidecars/panel/`).
 
 </details>
 

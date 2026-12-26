@@ -817,3 +817,143 @@ test('VSIX Remote ExtensionKind & OPC Content_Types (#68) - enforces workspace h
   );
   assert.throws(() => buildVsixManifestXml(null), /CRITICAL: buildVsixManifestXml requires a package\.json object/);
 });
+
+test('VSIX ZIP Bounds & Release Workflow Hardening (#82) - enforces PKZIP path/non-ZIP64/EOCD/header bounds and re-runnable release.yml VSIX upload', () => {
+  // 1. createZipArchive rejects unsafe entry paths (\0, //, leading/trailing /, . or .. segments, drive colons)
+  const invalidPaths = [
+    'extension/a\0b.js',
+    'extension//package.json',
+    '/extension/package.json',
+    '\\extension\\package.json',
+    'extension/',
+    'extension\\',
+    '.',
+    './package.json',
+    'extension/./package.json',
+    'extension/.',
+    '..',
+    '../escape.txt',
+    'extension/../escape.txt',
+    'extension/..',
+    'C:/extension/package.json',
+    'C:\\extension\\package.json',
+    'C:package.json'
+  ];
+  for (const badPath of invalidPaths) {
+    assert.throws(
+      () => createZipArchive([{ path: badPath, data: 'x' }]),
+      /CRITICAL: Invalid ZIP entry path/,
+      `Expected createZipArchive to reject invalid path: ${JSON.stringify(badPath)}`
+    );
+  }
+
+  // 2. createZipArchive rejects non-ZIP64 16-bit entry count (> 0xffff), 16-bit filename length, and 32-bit entry size (> 0xffffffff)
+  assert.throws(
+    () => createZipArchive(new Array(0x10000)),
+    /CRITICAL: ZIP archive entry count \(65536\) exceeds non-ZIP64 limit \(65535\)/
+  );
+  assert.throws(
+    () => createZipArchive([{ path: 'a'.repeat(0x10000), data: 'x' }]),
+    /CRITICAL: ZIP entry path .* exceeds non-ZIP64 65535-byte filename limit/
+  );
+  const fakeHugeBuf = Buffer.alloc(1);
+  Object.defineProperty(fakeHugeBuf, 'length', { value: 0x100000000 });
+  assert.throws(
+    () => createZipArchive([{ path: 'huge.bin', data: fakeHugeBuf }]),
+    /CRITICAL: Entry 'huge\.bin' uncompressed size \(4294967296\) exceeds non-ZIP64 32-bit limit/
+  );
+
+  // 3. readZipEntries validates EOCD commentLen (eocdOffset + 22 + commentLen === zipBuf.length)
+  const baseZip = createZipArchive([{ path: 'abcdefghij', data: 'hello zip' }]);
+  const baseEocdOffset = baseZip.length - 22;
+  const baseCdOffset = baseZip.readUInt32LE(baseEocdOffset + 16);
+
+  // Valid EOCD with a 4-byte comment succeeds
+  const zipWithValidComment = Buffer.concat([baseZip, Buffer.from('VSIX', 'utf8')]);
+  zipWithValidComment.writeUInt16LE(4, baseEocdOffset + 20);
+  assert.equal(readZipEntries(zipWithValidComment).get('abcdefghij').toString('utf8'), 'hello zip');
+
+  // Trailing garbage bytes after EOCD (commentLen = 0) fails
+  const zipWithTrailingGarbage = Buffer.concat([baseZip, Buffer.from('junk', 'utf8')]);
+  assert.throws(
+    () => readZipEntries(zipWithTrailingGarbage),
+    /CRITICAL: Corrupt ZIP End of Central Directory comment length or trailing bytes/
+  );
+
+  // Inflated EOCD commentLen exceeding buffer length fails
+  const zipWithBadCommentLen = Buffer.from(baseZip);
+  zipWithBadCommentLen.writeUInt16LE(12, baseEocdOffset + 20);
+  assert.throws(
+    () => readZipEntries(zipWithBadCommentLen),
+    /CRITICAL: Corrupt ZIP End of Central Directory comment length or trailing bytes/
+  );
+
+  // 4. readZipEntries checks explicit buffer bounds on EOCD, Central Directory, and Local File headers
+  const badEocdCdBounds = Buffer.from(baseZip);
+  badEocdCdBounds.writeUInt32LE(baseEocdOffset + 4, baseEocdOffset + 16);
+  assert.throws(() => readZipEntries(badEocdCdBounds), /CRITICAL: Corrupt Central Directory bounds in EOCD/);
+
+  const truncatedCdHeader = Buffer.from(baseZip);
+  truncatedCdHeader.writeUInt32LE(20, baseEocdOffset + 12); // cdSize < 46
+  assert.throws(() => readZipEntries(truncatedCdHeader), /CRITICAL: Truncated Central Directory header/);
+
+  const oversizedCdNameLen = Buffer.from(baseZip);
+  oversizedCdNameLen.writeUInt16LE(500, baseCdOffset + 28); // nameLen exceeds cdEnd
+  assert.throws(
+    () => readZipEntries(oversizedCdNameLen),
+    /CRITICAL: Central Directory entry exceeds Central Directory bounds/
+  );
+
+  const outOfBoundsLocalOffset = Buffer.from(baseZip);
+  outOfBoundsLocalOffset.writeUInt32LE(baseCdOffset, baseCdOffset + 42); // localOffset points into CD
+  assert.throws(
+    () => readZipEntries(outOfBoundsLocalOffset),
+    /CRITICAL: Out-of-bounds Local File Header offset/
+  );
+
+  const outOfBoundsCompSize = Buffer.from(baseZip);
+  outOfBoundsCompSize.writeUInt32LE(baseCdOffset + 100, baseCdOffset + 20); // compSize overflows into CD
+  assert.throws(
+    () => readZipEntries(outOfBoundsCompSize),
+    /CRITICAL: Out-of-bounds compressed payload/
+  );
+
+  // 5. readZipEntries rejects unsafe entry names (\0, leading /, .., ., :, and backslashes \)
+  const unsafeCdNames = [
+    'dir\0bad.js',
+    '/etc/passw',
+    '../evil.js',
+    'dir\\bad.js',
+    './local.js',
+    'C:/evil.js'
+  ];
+  for (const unsafeName of unsafeCdNames) {
+    assert.equal(Buffer.byteLength(unsafeName, 'utf8'), 10);
+    const crafted = Buffer.from(baseZip);
+    crafted.write(unsafeName, baseCdOffset + 46, 10, 'utf8');
+    assert.throws(
+      () => readZipEntries(crafted),
+      /CRITICAL: Unsafe ZIP entry path/,
+      `Expected readZipEntries to reject unsafe entry name: ${JSON.stringify(unsafeName)}`
+    );
+  }
+
+  // 6. .github/workflows/release.yml supports workflow_dispatch tag_name rerun, runs npm test, and passes RELEASE_TAG via env
+  const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(releaseYml, /workflow_dispatch:/);
+  assert.match(releaseYml, /tag_name:/);
+  assert.match(
+    releaseYml,
+    /description:\s*"Existing release tag to re-build and upload VSIX asset \(e\.g\. v1\.2\.0\)"/
+  );
+  assert.match(releaseYml, /required:\s*false/);
+  assert.match(releaseYml, /if:\s*\$\{\{\s*github\.event_name == 'push'\s*\}\}/);
+  assert.match(
+    releaseYml,
+    /steps\.release\.outputs\.release_created == 'true' \|\| \(github\.event_name == 'workflow_dispatch' && inputs\.tag_name != ''\)/
+  );
+  assert.match(releaseYml, /RELEASE_TAG:\s*\$\{\{\s*steps\.release\.outputs\.tag_name \|\| inputs\.tag_name\s*\}\}/);
+  assert.match(releaseYml, /run:\s*\|\s*\n\s*npm test\s*\n\s*npm run build:vsix\s*\n\s*gh release upload "\$RELEASE_TAG"/);
+  const runBlock = releaseYml.slice(releaseYml.indexOf('run: |'));
+  assert.doesNotMatch(runBlock, /\$\{\{/, 'run: script block must not directly interpolate ${{ ... }} expressions');
+});

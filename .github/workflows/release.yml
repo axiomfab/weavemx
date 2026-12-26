@@ -4,6 +4,12 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Existing release tag to re-build and upload VSIX asset (e.g. v1.2.0)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -15,6 +21,7 @@ jobs:
     steps:
       - name: Run Release Please
         id: release
+        if: ${{ github.event_name == 'push' }}
         uses: googleapis/release-please-action@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -22,21 +29,24 @@ jobs:
           manifest-file: .release-please-manifest.json
 
       - name: Checkout release tag for VSIX asset
-        if: ${{ steps.release.outputs.release_created == 'true' }}
+        if: ${{ steps.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.tag_name != '') }}
         uses: actions/checkout@v7
         with:
-          ref: ${{ steps.release.outputs.tag_name }}
+          ref: ${{ steps.release.outputs.tag_name || inputs.tag_name }}
 
       - name: Set up Node.js
-        if: ${{ steps.release.outputs.release_created == 'true' }}
+        if: ${{ steps.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.tag_name != '') }}
         uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Build and attach weavemx-viewer.vsix to GitHub Release
-        if: ${{ steps.release.outputs.release_created == 'true' }}
+        if: ${{ steps.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.tag_name != '') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag_name || inputs.tag_name }}
         run: |
+          npm test
           npm run build:vsix
-          gh release upload "${{ steps.release.outputs.tag_name }}" extensions/vscode-viewer/weavemx-viewer.vsix --repo "${{ github.repository }}" --clobber
+          gh release upload "$RELEASE_TAG" extensions/vscode-viewer/weavemx-viewer.vsix --repo "$GH_REPO" --clobber

@@ -1503,3 +1503,106 @@ test("Media Cache-Busting & Multi-Output Special Filenames (Issue #50) - appends
   expandedCards.clear();
   cardViewModes.clear();
 });
+
+test('UI Race & Blob Lifecycle (#77) - rejects unsafe webviewUri schemes, caches & revokes Blob URLs, resets run UI state, and drops stale polls in app.js', async () => {
+  // 1. Unsafe webviewUri scheme falls back to safe /api/media path
+  const unsafeHtml = AgentPanel.renderMediaPreviewHtml(
+    'banner.png',
+    'image',
+    '/ws/runs/show/banner.png',
+    'javascript:alert(1)'
+  );
+  assert.doesNotMatch(unsafeHtml, /javascript:/i);
+  assert.match(unsafeHtml, /src="\/api\/media\?path=%2Fws%2Fruns%2Fshow%2Fbanner\.png"/);
+  assert.equal(AgentPanel.isSafeWebviewUri('javascript:alert(1)'), false);
+  assert.equal(AgentPanel.isSafeWebviewUri('data:text/html,<h1>x</h1>'), false);
+  assert.equal(AgentPanel.isSafeWebviewUri('vscode-webview-resource://authority/ws/a.png'), true);
+  assert.equal(AgentPanel.isSafeWebviewUri('https://file+.vscode-resource.vscode-cdn.net/ws/a.png'), true);
+
+  // 2. Context scope switch clears UI expansion state and revokes cached Blob URLs
+  const revokedUrls = [];
+  const origURL = context.window.URL;
+  context.window.URL = {
+    createObjectURL: () => 'blob:mock-1',
+    revokeObjectURL: (u) => revokedUrls.push(u)
+  };
+  try {
+    AgentPanel.setContextScope('/ws/runs/run_a');
+    expandedCards.add('card_s1_writer');
+    cardViewModes.set('card_s1_writer', 'deliverable');
+    AgentPanel.blobUrlCache.set('/api/media?path=a.png', 'blob:mock-a');
+
+    // Same run keeps state intact
+    AgentPanel.setContextScope('/ws/runs/run_a/');
+    assert.equal(expandedCards.has('card_s1_writer'), true);
+    assert.equal(AgentPanel.blobUrlCache.size, 1);
+
+    // Switching to Run B clears state and revokes Blob URLs
+    AgentPanel.setContextScope('/ws/runs/run_b');
+    assert.equal(expandedCards.has('card_s1_writer'), false);
+    assert.equal(cardViewModes.size, 0);
+    assert.equal(AgentPanel.blobUrlCache.size, 0);
+    assert.deepEqual(revokedUrls, ['blob:mock-a']);
+  } finally {
+    context.window.URL = origURL;
+    AgentPanel.resetUiState();
+  }
+
+  // 3. app.js out-of-order refreshData poll rejection
+  const fsMod = await import('node:fs');
+  const pathMod = await import('node:path');
+  const vmMod = await import('node:vm');
+  const { fileURLToPath: toPath } = await import('node:url');
+  const appJsPath = pathMod.resolve(pathMod.dirname(toPath(import.meta.url)), '..', 'sidecars', 'panel', 'app.js');
+  const appCode = fsMod.readFileSync(appJsPath, 'utf8');
+
+  const pendingFetches = [];
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    encodeURIComponent,
+    document: {
+      readyState: 'loading',
+      addEventListener: () => {},
+      getElementById: () => null
+    },
+    window: null
+  };
+  sandbox.window = {
+    document: sandbox.document,
+    getSelection: () => ({ toString: () => '' }),
+    AgentPanel,
+    fetch: (url) => new Promise((resolve) => {
+      pendingFetches.push({ url, resolve });
+    })
+  };
+  vmMod.runInNewContext(appCode, sandbox);
+
+  const pollRunA = sandbox.window.App.refreshData('/ws/runs/run_a');
+  const pollRunB = sandbox.window.App.refreshData('/ws/runs/run_b');
+  await Promise.resolve();
+  assert.equal(pendingFetches.length, 2);
+
+  // Fast Run B resolves first
+  pendingFetches[1].resolve({
+    ok: true,
+    json: async () => ({ contextDir: '/ws/runs/run_b', selectedContextDir: '/ws/runs/run_b', stages: [{ num: 1, name: 'B' }] })
+  });
+  await pollRunB;
+  assert.equal(sandbox.window.App.getSelectedContextDir(), '/ws/runs/run_b');
+  assert.equal(sandbox.window.App.getPipelineData().contextDir, '/ws/runs/run_b');
+
+  // Slow stale Run A resolves second — must be discarded!
+  pendingFetches[0].resolve({
+    ok: true,
+    json: async () => ({ contextDir: '/ws/runs/run_a', selectedContextDir: '/ws/runs/run_a', stages: [{ num: 1, name: 'A' }] })
+  });
+  await pollRunA;
+  assert.equal(sandbox.window.App.getSelectedContextDir(), '/ws/runs/run_b');
+  assert.equal(sandbox.window.App.getPipelineData().contextDir, '/ws/runs/run_b');
+  AgentPanel.resetUiState();
+});
+

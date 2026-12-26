@@ -2,6 +2,50 @@
 (function() {
   const expandedCards = new Set(), expandedGroups = new Set(), collapsedStages = new Set();
   const cardViewModes = new Map(), pendingScrollBottom = new Set();
+  const blobUrlCache = new Map(), blobBaseKeyMap = new Map();
+  let activeContextScope = null;
+  const SAFE_WEBVIEW_URI_RE = /^(?:vscode-webview-resource:|vscode-resource:|https?:|blob:|\/)/i;
+  function isSafeWebviewUri(uri) {
+    return typeof uri === 'string' && SAFE_WEBVIEW_URI_RE.test(uri.trim());
+  }
+  function stripVersionParam(rawSrc) {
+    return String(rawSrc || '').replace(/([?&])v=\d+(&|$)/, (_m, p1, p2) => (p2 === '&' ? p1 : ''));
+  }
+  function revokeBlobUrlSafe(blobUrl) {
+    if (!blobUrl) return;
+    try {
+      const urlObj = (typeof window !== 'undefined' && window.URL) ? window.URL : (typeof URL !== 'undefined' ? URL : null);
+      if (urlObj && typeof urlObj.revokeObjectURL === 'function') {
+        urlObj.revokeObjectURL(blobUrl);
+      }
+    } catch {}
+  }
+  function revokeAllBlobUrls() {
+    for (const blobUrl of blobUrlCache.values()) {
+      revokeBlobUrlSafe(blobUrl);
+    }
+    blobUrlCache.clear();
+    blobBaseKeyMap.clear();
+  }
+  function resetUiState() {
+    expandedCards.clear();
+    expandedGroups.clear();
+    collapsedStages.clear();
+    cardViewModes.clear();
+    pendingScrollBottom.clear();
+    revokeAllBlobUrls();
+  }
+  function setContextScope(contextDir) {
+    const norm = (typeof contextDir === 'string' && contextDir.trim())
+      ? contextDir.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+      : null;
+    if (activeContextScope !== null && norm !== null && activeContextScope !== norm) {
+      resetUiState();
+    }
+    if (norm !== null) {
+      activeContextScope = norm;
+    }
+  }
   const ICON_CHEVRON = '<svg class="weave-icon weave-chevron" data-weave-icon="chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6.25 4.5L9.75 8l-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const ICON_CLOCK = '<svg class="weave-icon weave-clock-icon" data-weave-icon="clock" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.75V8l2.25 1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const ICON_FILE = '<svg class="weave-icon weave-file-icon" data-weave-icon="file" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.25 2.25h5.25L12.75 5.5v8.25a.75.75 0 0 1-.75.75H4.25a.75.75 0 0 1-.75-.75V3a.75.75 0 0 1 .75-.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9.5 2.25V5.5h3.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -126,9 +170,9 @@
     return lines.join('\n');
   }
 
-  function formatHumanLogBody(rawBody) {
+  function formatHumanLogBody(rawBody, frontmatterStatus) {
     const rt = (typeof window !== 'undefined' && window.RuntimeTracker) || (typeof RuntimeTracker !== 'undefined' ? RuntimeTracker : null);
-    return rt?.formatHumanLogBody ? rt.formatHumanLogBody(rawBody) : escapeHtml(rawBody);
+    return rt?.formatHumanLogBody ? rt.formatHumanLogBody(rawBody, frontmatterStatus) : escapeHtml(rawBody);
   }
 
   function getShowrunnerChip(fm) { return (fm?.total_acts != null && fm?.total_segments != null) ? `${escapeHtml(String(fm.total_acts))} Acts • ${escapeHtml(String(fm.total_segments))} Segments` : ''; }
@@ -188,7 +232,7 @@
       : ((typeof mediaContext?.showDir === 'string' && mediaContext.showDir.trim())
         ? mediaContext.showDir.trim()
         : (readQueryParam('contextDir') || readQueryParam('showDir')));
-    const directUri = (typeof webviewUri === 'string' && webviewUri.trim()) ? webviewUri.trim() : null;
+    const directUri = isSafeWebviewUri(webviewUri) ? webviewUri.trim() : null;
     const rawMtime = mediaContext?.mtimeMs;
     const mtimeParam = (typeof rawMtime === 'number' && Number.isFinite(rawMtime) && rawMtime > 0)
       ? Math.trunc(rawMtime)
@@ -202,9 +246,12 @@
       ? `${directUri}${directUri.includes('?') ? '&' : '?'}v=${mtimeParam}`
       : directUri;
     const src = resolvedDirectUri || `/api/media?${queryParts.join('&')}`;
-    if (mediaType === 'image') return `<img src="${escapeHtml(src)}" alt="${escapeHtml(name)}" data-media-preview="image" data-media-src="${escapeHtml(src)}" class="my-1.5 max-w-full max-h-80 rounded object-contain block" loading="lazy" />`;
-    if (mediaType === 'audio') return `<audio controls preload="metadata" src="${escapeHtml(src)}" data-media-preview="audio" data-media-src="${escapeHtml(src)}" class="my-1.5 w-full h-9 block"></audio>`;
-    return `<video controls preload="metadata" src="${escapeHtml(src)}" data-media-preview="video" data-media-src="${escapeHtml(src)}" class="my-1.5 w-full max-h-80 rounded bg-black block"></video>`;
+    const cachedBlob = blobUrlCache.get(src) || null;
+    const displaySrc = cachedBlob || src;
+    const blobAttr = cachedBlob ? ' data-blob-loaded="1"' : '';
+    if (mediaType === 'image') return `<img src="${escapeHtml(displaySrc)}" alt="${escapeHtml(name)}" data-media-preview="image" data-media-src="${escapeHtml(src)}"${blobAttr} class="my-1.5 max-w-full max-h-80 rounded object-contain block" loading="lazy" />`;
+    if (mediaType === 'audio') return `<audio controls preload="metadata" src="${escapeHtml(displaySrc)}" data-media-preview="audio" data-media-src="${escapeHtml(src)}"${blobAttr} class="my-1.5 w-full h-9 block"></audio>`;
+    return `<video controls preload="metadata" src="${escapeHtml(displaySrc)}" data-media-preview="video" data-media-src="${escapeHtml(src)}"${blobAttr} class="my-1.5 w-full max-h-80 rounded bg-black block"></video>`;
   }
 
   function buildItemMediaContext(mediaContext, item) {
@@ -287,7 +334,7 @@
       headerActionHtml = `<div class="weave-toolbar-left flex items-center gap-2 font-mono min-w-0 shrink-0">${runtimeBadge}${chatBtn}</div><div class="weave-toolbar-right text-[11px] text-slate-500 font-mono whitespace-nowrap truncate min-w-0">${updatedLabelHtml}</div>`;
       const fmContent = formatFrontmatterOnly(fm, agentData?.statusContent, agentData?.inputStatuses);
       const hasFm = fmContent && fmContent !== 'No frontmatter available.';
-      const formattedLog = formatHumanLogBody(body);
+      const formattedLog = formatHumanLogBody(body, status);
       if (hasFm || formattedLog) {
         const logSection = formattedLog || `<span class="text-slate-500 italic">No logs recorded yet. Agent is pending or starting up...</span>`;
         mainContentHtml = `<div data-agent-body="${escapeHtml(cardId)}" class="weave-code-box custom-scrollbar p-3 rounded-lg bg-slate-950 border border-slate-800/80 text-xs text-slate-300 font-mono whitespace-pre-wrap max-h-96 overflow-y-auto leading-relaxed select-text selection:bg-indigo-500/30">${hasFm ? `${fmContent}\n\n${logSection}` : formattedLog}</div>`;
@@ -336,6 +383,9 @@
         ? data.contextDir.trim()
         : ((typeof data?.showDir === 'string' && data.showDir.trim()) ? data.showDir.trim() : null)
     };
+    if (mediaContext.contextDir) {
+      setContextScope(mediaContext.contextDir);
+    }
     let stageList = Array.isArray(data?.stages) ? data.stages : (data?.agents ? [{ num: 2, name: 'Concept & Outline', agents: data.agents }] : []);
     if (filterStageNum !== null && filterStageNum !== undefined) stageList = stageList.filter(s => s.num === filterStageNum);
     let totalAgents = 0;
@@ -372,25 +422,56 @@
     });
     container.querySelectorAll('[data-media-src]').forEach(el => {
       const src = el.getAttribute('data-media-src');
-      if (src && (el.currentTime > 0 || (typeof el.paused === 'boolean' && !el.paused))) activeMediaEls.set(src, el);
+      if (src && (el.getAttribute('data-blob-loaded') === '1' || el.currentTime > 0 || (typeof el.paused === 'boolean' && !el.paused))) {
+        activeMediaEls.set(src, el);
+      }
     });
     container.innerHTML = `<div class="space-y-4">${contentHtml}</div>`;
-    if (activeMediaEls.size > 0) {
-      container.querySelectorAll('[data-media-src]').forEach(newEl => {
-        const oldEl = activeMediaEls.get(newEl.getAttribute('data-media-src'));
-        if (oldEl && typeof newEl.replaceWith === 'function') newEl.replaceWith(oldEl);
-      });
+    const liveMediaSrcs = new Set();
+    container.querySelectorAll('[data-media-src]').forEach(newEl => {
+      const rawSrc = newEl.getAttribute('data-media-src');
+      if (rawSrc) liveMediaSrcs.add(rawSrc);
+      const oldEl = rawSrc ? activeMediaEls.get(rawSrc) : null;
+      if (oldEl && typeof newEl.replaceWith === 'function') newEl.replaceWith(oldEl);
+    });
+    if (blobUrlCache.size > 0) {
+      for (const [cachedRawSrc, cachedBlobUrl] of Array.from(blobUrlCache.entries())) {
+        if (!liveMediaSrcs.has(cachedRawSrc)) {
+          revokeBlobUrlSafe(cachedBlobUrl);
+          blobUrlCache.delete(cachedRawSrc);
+          const baseKey = stripVersionParam(cachedRawSrc);
+          if (blobBaseKeyMap.get(baseKey) === cachedRawSrc) {
+            blobBaseKeyMap.delete(baseKey);
+          }
+        }
+      }
     }
     container.querySelectorAll('[data-media-src]').forEach(el => {
       if (typeof el.addEventListener !== 'function') return;
+      if (el.getAttribute('data-blob-loaded') === '1') return;
       el.addEventListener('error', async () => {
         const rawSrc = el.getAttribute('data-media-src');
         if (rawSrc && el.getAttribute('data-blob-loaded') !== '1' && typeof window !== 'undefined' && window.sidecar?.fetch) {
           el.setAttribute('data-blob-loaded', '1');
+          const existingCached = blobUrlCache.get(rawSrc);
+          if (existingCached) {
+            el.src = existingCached;
+            return;
+          }
           try {
             const res = await window.sidecar.fetch(rawSrc);
-            if (res.ok && typeof URL !== 'undefined' && URL.createObjectURL) {
-              el.src = URL.createObjectURL(await res.blob());
+            const urlObj = (typeof window !== 'undefined' && window.URL) ? window.URL : (typeof URL !== 'undefined' ? URL : null);
+            if (res.ok && urlObj && typeof urlObj.createObjectURL === 'function') {
+              const baseKey = stripVersionParam(rawSrc);
+              const prevRawSrc = blobBaseKeyMap.get(baseKey);
+              if (prevRawSrc && prevRawSrc !== rawSrc && blobUrlCache.has(prevRawSrc)) {
+                revokeBlobUrlSafe(blobUrlCache.get(prevRawSrc));
+                blobUrlCache.delete(prevRawSrc);
+              }
+              const nextBlobUrl = urlObj.createObjectURL(await res.blob());
+              blobUrlCache.set(rawSrc, nextBlobUrl);
+              blobBaseKeyMap.set(baseKey, rawSrc);
+              el.src = nextBlobUrl;
               return;
             }
           } catch {}
@@ -467,7 +548,8 @@
     render, renderAllAgents: render, formatAgentTitle, formatFrontmatterOnly, formatHumanLogBody,
     getAgentIcon, getStatusBadge, getAgentValueChip, getShowrunnerChip, getSourcerChip,
     getGroupSummary, getGroupSummaryChip, detectMediaType, renderMediaPreviewHtml, formatDeliverableHtml,
-    expandedCards, expandedGroups, collapsedStages, cardViewModes, pendingScrollBottom
+    expandedCards, expandedGroups, collapsedStages, cardViewModes, pendingScrollBottom,
+    blobUrlCache, revokeAllBlobUrls, resetUiState, setContextScope, isSafeWebviewUri
   };
   if (typeof window !== 'undefined') window.AgentPanel = window.ConceptTracker = window.AgentsTracker = trackerApi;
   if (typeof module !== 'undefined' && module.exports) module.exports = trackerApi;

@@ -41,15 +41,48 @@ export function inferLookupRoots(agentDir) {
   }
   const resolvedAgentDir = path.resolve(agentDir);
   const parts = resolvedAgentDir.split(path.sep);
+  const fsRoot = path.parse(resolvedAgentDir).root;
 
-  // Locate the 'runs' or legacy 'output' segment to identify <workspaceRoot>/runs/<context_slug>
-  let runsIdx = parts.lastIndexOf('runs');
-  if (runsIdx === -1) {
-    runsIdx = parts.lastIndexOf('output');
+  // Locate structural 'runs' or legacy 'output' segment (<workspaceRoot>/runs/<context_slug>/...)
+  // without being fooled by agent or subgroup directories named 'runs' or 'output'.
+  const firstAgentsIdx = parts.indexOf('agents');
+  const maxContainerIdx = firstAgentsIdx !== -1 ? firstAgentsIdx : parts.length - 1;
+
+  function findBestContainerIndex(segmentName) {
+    let fallbackIdx = -1;
+    for (let i = maxContainerIdx - 1; i >= 1; i--) {
+      if (parts[i] !== segmentName || i + 1 >= parts.length) continue;
+      if (fallbackIdx === -1) fallbackIdx = i;
+      const nextSeg = parts[i + 2] || '';
+      const candidateCtx = parts.slice(0, i + 2).join(path.sep) || fsRoot;
+      if (
+        nextSeg === 'agents' ||
+        /^stage\d{2}_/i.test(nextSeg) ||
+        fs.existsSync(path.join(candidateCtx, 'weave.md'))
+      ) {
+        return { idx: i, structural: true };
+      }
+    }
+    return { idx: fallbackIdx, structural: false };
   }
+
+  const runsMatch = findBestContainerIndex('runs');
+  const outputMatch = findBestContainerIndex('output');
+  let runsIdx = -1;
+  if (runsMatch.structural) {
+    runsIdx = runsMatch.idx;
+  } else if (outputMatch.structural) {
+    runsIdx = outputMatch.idx;
+  } else if (runsMatch.idx !== -1) {
+    runsIdx = runsMatch.idx;
+  } else {
+    runsIdx = outputMatch.idx;
+  }
+
   if (runsIdx > 0 && runsIdx + 1 < parts.length) {
-    const workspaceRoot = parts.slice(0, runsIdx).join(path.sep);
-    const contextDir = parts.slice(0, runsIdx + 2).join(path.sep);
+    const rawWorkspaceRoot = parts.slice(0, runsIdx).join(path.sep);
+    const workspaceRoot = rawWorkspaceRoot || fsRoot;
+    const contextDir = parts.slice(0, runsIdx + 2).join(path.sep) || path.join(workspaceRoot, parts[runsIdx], parts[runsIdx + 1]);
     return { agentDir: resolvedAgentDir, contextDir, workspaceRoot };
   }
 
@@ -382,6 +415,7 @@ export function verifyOutputFiles(resolvedDir, outputs) {
       }
 
       if (subLocal.includes('*')) {
+        const seenDestinations = new Map();
         if (isTargetDir) {
           fs.mkdirSync(absTarget, { recursive: true });
           for (const src of localMatches) {
@@ -389,25 +423,47 @@ export function verifyOutputFiles(resolvedDir, outputs) {
             if (!isAllowedTargetFile(dest)) {
               throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
             }
-            if (path.resolve(src) !== path.resolve(dest)) {
+            const resolvedDest = path.resolve(dest);
+            const resolvedSrc = path.resolve(src);
+            if (seenDestinations.has(resolvedDest) && seenDestinations.get(resolvedDest) !== resolvedSrc) {
+              throw new Error(`CRITICAL: Wildcard output promotion collision: multiple local files ('${seenDestinations.get(resolvedDest)}' and '${resolvedSrc}') map to the same target path '${dest}'.`);
+            }
+            seenDestinations.set(resolvedDest, resolvedSrc);
+            if (resolvedSrc !== resolvedDest) {
               fs.cpSync(src, dest, { recursive: true, force: true });
             }
             allMatches.push(dest);
           }
         } else if (path.basename(subTarget).includes('*') && path.basename(subLocal).includes('*')) {
-          const escapedBase = path.basename(subLocal).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/, '(.*)');
+          const localStarCount = (path.basename(subLocal).match(/\*/g) || []).length;
+          const targetStarCount = (path.basename(subTarget).match(/\*/g) || []).length;
+          if (localStarCount !== targetStarCount) {
+            throw new Error(`CRITICAL: Wildcard count mismatch between local output '${localPart}' (${localStarCount} '*') and target '${targetPart}' (${targetStarCount} '*').`);
+          }
+          const escapedBase = path.basename(subLocal)
+            .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+            .replace(/\*/g, '(.*)');
           const captureRegex = new RegExp(`^${escapedBase}$`, 'i');
           const targetDir = path.dirname(absTarget);
           const targetBasePattern = path.basename(subTarget);
           fs.mkdirSync(targetDir, { recursive: true });
           for (const src of localMatches) {
             const m = path.basename(src).match(captureRegex);
-            const captured = m ? m[1] : '';
-            const dest = path.join(targetDir, targetBasePattern.replace('*', captured));
+            let groupIdx = 1;
+            const destBase = targetBasePattern.replace(/\*/g, () =>
+              m && m[groupIdx] !== undefined ? m[groupIdx++] : ''
+            );
+            const dest = path.join(targetDir, destBase);
             if (!isAllowedTargetFile(dest)) {
               throw new Error(`CRITICAL: Promoted output target '${targetPart}' resolves outside run/workspace sandbox boundary.`);
             }
-            if (path.resolve(src) !== path.resolve(dest)) {
+            const resolvedDest = path.resolve(dest);
+            const resolvedSrc = path.resolve(src);
+            if (seenDestinations.has(resolvedDest) && seenDestinations.get(resolvedDest) !== resolvedSrc) {
+              throw new Error(`CRITICAL: Wildcard output promotion collision: multiple local files ('${seenDestinations.get(resolvedDest)}' and '${resolvedSrc}') map to the same target path '${dest}'.`);
+            }
+            seenDestinations.set(resolvedDest, resolvedSrc);
+            if (resolvedSrc !== resolvedDest) {
               fs.cpSync(src, dest, { recursive: true, force: true });
             }
             allMatches.push(dest);

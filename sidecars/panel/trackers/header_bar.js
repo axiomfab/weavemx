@@ -341,7 +341,7 @@
    */
   function renderOptionHtml(s, currentVal, norm) {
     const isSel = norm(s.path) === currentVal;
-    const label = s.displayPath || s.title || (s.name ? `runs\\${s.name}` : s.path);
+    const label = s.displayPath || s.title || (s.name ? `runs/${s.name}` : s.path);
     return `<option value="${escapeHtml(s.path)}" ${isSel ? 'selected' : ''}>${escapeHtml(label)}</option>`;
   }
 

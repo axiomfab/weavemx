@@ -59,8 +59,8 @@ describe('Pipeline Panel Stage Evaluation', () => {
       const shows = getAllShowDirs(tmp);
       assert.equal(shows.length, 1);
       assert.equal(shows[0].id, 'show_valid');
-      assert.equal(shows[0].title, 'output\\show_valid');
-      assert.equal(shows[0].displayPath, 'output\\show_valid');
+      assert.equal(shows[0].title, 'output/show_valid');
+      assert.equal(shows[0].displayPath, 'output/show_valid');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -840,6 +840,30 @@ describe('Pipeline Panel Stage Evaluation', () => {
       assert.deepEqual(ids, ['legacy_show', 'modern_show']);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Generalized Worktree Discovery & Portable Labels (Issue #55): discovers .worktrees, .claude/worktrees, and external .git/worktrees/*/gitdir checkouts with forward-slash displayPath', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'weavemx-gen-wt-'));
+    const extWt = mkdtempSync(join(tmpdir(), 'weavemx-ext-wt-'));
+    try {
+      mkdirSync(join(tmp, '.worktrees', 'wt-dot', 'runs', 'run_dot', 'stage01_setup'), { recursive: true });
+      mkdirSync(join(tmp, '.claude', 'worktrees', 'wt-claude', 'runs', 'run_claude', 'stage01_setup'), { recursive: true });
+      mkdirSync(join(extWt, 'runs', 'run_external', 'stage01_setup'), { recursive: true });
+      writeFileSync(join(extWt, '.git'), `gitdir: ${join(tmp, '.git', 'worktrees', 'wt-external')}\n`, 'utf8');
+      mkdirSync(join(tmp, '.git', 'worktrees', 'wt-external'), { recursive: true });
+      writeFileSync(join(tmp, '.git', 'worktrees', 'wt-external', 'gitdir'), `${join(extWt, '.git')}\n`, 'utf8');
+
+      const discovered = getAllShowDirs(tmp);
+      const byId = Object.fromEntries(discovered.map(d => [d.id, d]));
+      assert.equal(byId.run_dot?.worktree, 'wt-dot');
+      assert.equal(byId.run_dot?.displayPath, 'runs/run_dot');
+      assert.equal(byId.run_claude?.worktree, 'wt-claude');
+      assert.equal(byId.run_external?.worktree, 'wt-external');
+      assert.equal(byId.run_external?.displayPath, 'runs/run_external');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+      rmSync(extWt, { recursive: true, force: true });
     }
   });
 });

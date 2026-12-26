@@ -323,8 +323,7 @@ export function buildVsixPackage(options = {}) {
     { zipPath: 'extension/webview_tailwind.css', diskPath: path.join(extDir, 'webview_tailwind.css') },
     { zipPath: 'extension/README.md', diskPath: path.join(extDir, 'README.md') },
     { zipPath: 'extension/LICENSE', diskPath: path.join(repoRoot, 'LICENSE') },
-    // Shared WeaveMX panel UI & libraries (no sidecar_sdk / main.mjs server)
-    { zipPath: 'extension/sidecars/panel/index.html', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'index.html') },
+    // Shared WeaveMX panel UI & libraries (no sidecar_sdk / main.mjs server or deprecated tracker shims)
     { zipPath: 'extension/sidecars/panel/app.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'app.js') },
     { zipPath: 'extension/sidecars/panel/styles.css', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'styles.css') },
     { zipPath: 'extension/sidecars/panel/lib/pipeline.mjs', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'lib', 'pipeline.mjs') },
@@ -333,9 +332,6 @@ export function buildVsixPackage(options = {}) {
     { zipPath: 'extension/sidecars/panel/trackers/header_bar.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'trackers', 'header_bar.js') },
     { zipPath: 'extension/sidecars/panel/trackers/runtime_tracker.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'trackers', 'runtime_tracker.js') },
     { zipPath: 'extension/sidecars/panel/trackers/agent_panel.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'trackers', 'agent_panel.js') },
-    { zipPath: 'extension/sidecars/panel/trackers/stage_panel.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'trackers', 'stage_panel.js') },
-    { zipPath: 'extension/sidecars/panel/trackers/concept_tracker.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'trackers', 'concept_tracker.js') },
-    { zipPath: 'extension/sidecars/panel/trackers/generic_tracker.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'trackers', 'generic_tracker.js') },
     // Shared WeaveMX grammar & path resolver imported by sidecars/panel/lib/*
     { zipPath: 'extension/src/status_grammar.mjs', diskPath: path.join(repoRoot, 'src', 'status_grammar.mjs') },
     { zipPath: 'extension/src/path_resolver.mjs', diskPath: path.join(repoRoot, 'src', 'path_resolver.mjs') }

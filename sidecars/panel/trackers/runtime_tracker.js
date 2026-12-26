@@ -282,7 +282,7 @@
 
     for (const line of lines) {
       const trimmed = line.trim();
-      if (!trimmed || trimmed === '# Status Log') continue;
+      if (!trimmed || trimmed === '# Status Log' || /^#\s+\S[\s\S]*\s+Status$/i.test(trimmed)) continue;
       const m = trimmed.match(logRegex);
       if (m) {
         parsedEntries.push({

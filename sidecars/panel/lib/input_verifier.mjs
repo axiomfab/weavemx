@@ -274,20 +274,26 @@ export function resolveAgentOutputs(dir, rawOutputs, workspaceRoot, showDir, sta
           const relName = path.relative(matchedRoot, fPath).replace(/\\/g, '/');
           const content = readSingleOutputFile(fPath, relName);
           const exists = content !== null;
+          let mtimeMs = null;
+          if (exists) {
+            try { mtimeMs = fs.statSync(fPath).mtimeMs; } catch { mtimeMs = null; }
+          }
           outputItems.push({
             name: relName,
             content,
             exists,
             mediaType: getMediaType(relName),
-            filePath: exists ? fPath.replace(/\\/g, '/') : null
+            filePath: exists ? fPath.replace(/\\/g, '/') : null,
+            mtimeMs
           });
         }
       } else {
-        outputItems.push({ name: pat, content: null, exists: false, mediaType: getMediaType(pat), filePath: null });
+        outputItems.push({ name: pat, content: null, exists: false, mediaType: getMediaType(pat), filePath: null, mtimeMs: null });
       }
     } else {
       let foundContent = null;
       let foundPath = null;
+      let foundMtimeMs = null;
       for (const root of candidateRoots) {
         const cand = path.isAbsolute(pat) ? path.resolve(pat) : path.resolve(root, pat);
         if (!isAllowedOutput(cand)) continue;
@@ -295,6 +301,7 @@ export function resolveAgentOutputs(dir, rawOutputs, workspaceRoot, showDir, sta
           foundContent = readSingleOutputFile(cand, pat);
           if (foundContent !== null) {
             foundPath = cand.replace(/\\/g, '/');
+            try { foundMtimeMs = fs.statSync(cand).mtimeMs; } catch { foundMtimeMs = null; }
             break;
           }
         }
@@ -304,7 +311,8 @@ export function resolveAgentOutputs(dir, rawOutputs, workspaceRoot, showDir, sta
         content: foundContent,
         exists: foundContent !== null,
         mediaType: getMediaType(pat),
-        filePath: foundPath
+        filePath: foundPath,
+        mtimeMs: foundMtimeMs
       });
     }
   }

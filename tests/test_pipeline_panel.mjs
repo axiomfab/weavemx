@@ -826,4 +826,20 @@ describe('Pipeline Panel Stage Evaluation', () => {
     assert.doesNotMatch(errRoot.innerHTML, /\bonclick=/i);
     assert.equal(typeof retryListeners.click, 'function');
   });
+
+  it('Dual runs/ and output/ Discovery (Issue #50): getAllShowDirs includes legacy output/ runs even when runs/ exists', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'weavemx-dual-runs-'));
+    try {
+      const modernRun = join(tmp, 'runs', 'modern_show', 'stage01_setup');
+      const legacyRun = join(tmp, 'output', 'legacy_show', 'stage01_setup');
+      mkdirSync(modernRun, { recursive: true });
+      mkdirSync(legacyRun, { recursive: true });
+
+      const discovered = getAllShowDirs(tmp);
+      const ids = discovered.map(d => d.id).sort();
+      assert.deepEqual(ids, ['legacy_show', 'modern_show']);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

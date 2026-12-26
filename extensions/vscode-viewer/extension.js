@@ -650,21 +650,33 @@ class WeaveCustomEditorProvider {
     }
 
     if (vscode.workspace && typeof vscode.workspace.createFileSystemWatcher === 'function') {
-      const pattern = typeof vscode.RelativePattern === 'function'
-        ? new vscode.RelativePattern(workspaceRoot, '**/weave.md')
-        : '**/weave.md';
-      const watcher = vscode.workspace.createFileSystemWatcher(pattern);
-      if (typeof watcher.onDidCreate === 'function') disposables.push(watcher.onDidCreate(schedulePushUpdate));
-      if (typeof watcher.onDidChange === 'function') disposables.push(watcher.onDidChange(schedulePushUpdate));
-      if (typeof watcher.onDidDelete === 'function') disposables.push(watcher.onDidDelete(schedulePushUpdate));
-      disposables.push(watcher);
+      const registerWatcher = (baseRoot, glob) => {
+        const pattern = typeof vscode.RelativePattern === 'function'
+          ? new vscode.RelativePattern(baseRoot, glob)
+          : glob;
+        const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+        if (typeof watcher.onDidCreate === 'function') disposables.push(watcher.onDidCreate(schedulePushUpdate));
+        if (typeof watcher.onDidChange === 'function') disposables.push(watcher.onDidChange(schedulePushUpdate));
+        if (typeof watcher.onDidDelete === 'function') disposables.push(watcher.onDidDelete(schedulePushUpdate));
+        disposables.push(watcher);
+      };
+
+      registerWatcher(workspaceRoot, '**/weave.md');
+      registerWatcher(workspaceRoot, '{runs,output}/**');
+      if (effectiveInitialWs && path.resolve(effectiveInitialWs) !== path.resolve(workspaceRoot)) {
+        registerWatcher(effectiveInitialWs, '**/weave.md');
+        registerWatcher(effectiveInitialWs, '{runs,output}/**');
+      }
     }
 
     if (vscode.workspace && typeof vscode.workspace.onDidChangeTextDocument === 'function') {
       const docSub = vscode.workspace.onDidChangeTextDocument((e) => {
         if (disposed || !e || !e.document || !e.document.uri) return;
         const changedPath = e.document.uri.fsPath || '';
-        if (path.basename(changedPath).toLowerCase() === 'weave.md') {
+        if (
+          path.basename(changedPath).toLowerCase() === 'weave.md' ||
+          /[\\/](runs|output)[\\/]/i.test(changedPath)
+        ) {
           schedulePushUpdate();
         }
       });

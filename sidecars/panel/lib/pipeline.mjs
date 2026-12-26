@@ -223,13 +223,14 @@ export function getAllContextDirs(workspaceDir) {
   for (const { root, worktreeInfo } of candidateRoots) {
     const runsDir = join(root, 'runs');
     const outputDir = join(root, 'output');
-    const targetDir = existsSync(runsDir) ? runsDir : (existsSync(outputDir) ? outputDir : null);
-    if (!targetDir) continue;
-    for (const item of scanContextParentDir(targetDir, worktreeInfo)) {
-      const dedupeKey = `${item.isWorktree ? `wt:${item.worktree}` : 'main'}:${item.id}`;
-      if (!seenKeys.has(dedupeKey)) {
-        seenKeys.add(dedupeKey);
-        entries.push(item);
+    const targetDirs = [runsDir, outputDir].filter(d => existsSync(d));
+    for (const targetDir of targetDirs) {
+      for (const item of scanContextParentDir(targetDir, worktreeInfo)) {
+        const dedupeKey = `${item.isWorktree ? `wt:${item.worktree}` : 'main'}:${item.id}`;
+        if (!seenKeys.has(dedupeKey)) {
+          seenKeys.add(dedupeKey);
+          entries.push(item);
+        }
       }
     }
   }

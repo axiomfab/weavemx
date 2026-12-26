@@ -438,3 +438,15 @@ test('awaiting_review runtime tracking - Failure Paths: does not tick while awai
   assert.equal(activeNoStart.seconds, 0);
   assert.equal(activeNoStart.isRunning, false);
 });
+
+test('formatHumanLogBody (Issue #50) - strips weaveInit-generated "# <Name> Status" and "# Pipeline Status" headings', () => {
+  const agentLog = `# stage1_writer Status\n\n- 2026-10-15T10:00:00.000Z: \`initialized\` - Initialized status\n`;
+  const orchLog = `# Pipeline Status\n\n- 2026-10-15T10:00:00.000Z: \`stage01_setup/in_progress\` - Pipeline execution initialized\n`;
+  const formattedAgent = RuntimeTracker.formatHumanLogBody(agentLog, Date.parse('2026-10-15T10:00:05.000Z'));
+  const formattedOrch = RuntimeTracker.formatHumanLogBody(orchLog, Date.parse('2026-10-15T10:00:05.000Z'));
+
+  assert.doesNotMatch(formattedAgent, /#\s*stage1_writer Status/);
+  assert.match(formattedAgent, /\[initialized\]/);
+  assert.doesNotMatch(formattedOrch, /#\s*Pipeline Status/);
+  assert.match(formattedOrch, /\[stage01_setup\/in_progress\]/);
+});

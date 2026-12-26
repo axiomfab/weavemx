@@ -690,6 +690,7 @@ test('VSIX Packager (#23) - builds standalone weavemx-viewer.vsix and runs self-
     assert.equal(entries.has('extension/package.json'), true);
     assert.equal(entries.has('extension/extension.js'), true);
     assert.equal(entries.has('extension/sidecars/panel/lib/pipeline.mjs'), true);
+    assert.equal(entries.has('extension/src/frontmatter.mjs'), true);
     assert.equal(entries.has('extension/src/path_resolver.mjs'), true);
     // Must not bundle sidecar_sdk server entrypoint or unused/deprecated panel shims
     assert.equal(entries.has('extension/sidecars/panel/main.mjs'), false);

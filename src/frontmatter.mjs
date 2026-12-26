@@ -12,6 +12,9 @@ export const ALLOWED_FRONTMATTER_KEYS = new Set([
   'updated_at'
 ]);
 
+const FORBIDDEN_FRONTMATTER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SAFE_FRONTMATTER_KEY_REGEX = /^[A-Za-z0-9_-]+$/;
+
 /**
  * Unquotes a scalar YAML string value.
  * @param {string} raw 
@@ -68,6 +71,9 @@ export function parseFrontmatter(content) {
     const colonIdx = trimmed.indexOf(':');
     if (colonIdx === -1) continue;
     const key = trimmed.slice(0, colonIdx).trim();
+    if (!SAFE_FRONTMATTER_KEY_REGEX.test(key) || FORBIDDEN_FRONTMATTER_KEYS.has(key)) {
+      continue;
+    }
     const rawVal = trimmed.slice(colonIdx + 1).trim();
 
     if (rawVal === '') {
@@ -81,17 +87,23 @@ export function parseFrontmatter(content) {
 }
 
 /**
- * Serializes frontmatter and markdown body. Enforces strict closed schema.
+ * Serializes frontmatter and markdown body. Enforces strict closed 7-key schema by default
+ * (unless `options.allowExtraKeys === true` for legacy sidecar metadata tools).
  * @param {Record<string, unknown>} frontmatter 
  * @param {string} body 
+ * @param {{ allowExtraKeys?: boolean }} [options={}]
  * @returns {string}
  */
-export function serializeStatus(frontmatter, body) {
+export function serializeStatus(frontmatter, body, options = {}) {
   if (!frontmatter || typeof frontmatter !== 'object') {
     throw new TypeError('CRITICAL: Frontmatter must be a non-null object.');
   }
+  const allowExtraKeys = Boolean(options && options.allowExtraKeys);
   for (const key of Object.keys(frontmatter)) {
-    if (!ALLOWED_FRONTMATTER_KEYS.has(key)) {
+    if (!SAFE_FRONTMATTER_KEY_REGEX.test(key) || FORBIDDEN_FRONTMATTER_KEYS.has(key)) {
+      throw new Error(`CRITICAL: Invalid frontmatter key '${key}'.`);
+    }
+    if (!allowExtraKeys && !ALLOWED_FRONTMATTER_KEYS.has(key)) {
       throw new Error(`CRITICAL: Forbidden frontmatter key '${key}'. The weave.md schema is strictly closed to: ${Array.from(ALLOWED_FRONTMATTER_KEYS).join(', ')}`);
     }
   }

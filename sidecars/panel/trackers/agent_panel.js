@@ -57,13 +57,25 @@
     const desc = buildAgentChipDescriptor(fm, cardId, isDeliverableActive, outputItems);
     return desc.isHtml ? desc.value : escapeHtml(desc.value);
   }
+  function unquoteYamlText(raw) {
+    const t = String(raw || '').trim();
+    if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
+      try { return String(JSON.parse(t)); } catch { return t.slice(1, -1); }
+    }
+    if (t.length >= 2 && t.startsWith("'") && t.endsWith("'")) {
+      return t.slice(1, -1).replace(/''/g, "'");
+    }
+    return t;
+  }
   function formatFrontmatterOnly(fm, statusContent, inputStatuses = []) {
     let effectiveFm = fm;
-    if ((!effectiveFm || typeof effectiveFm !== 'object' || Object.keys(effectiveFm).length === 0) && statusContent && typeof statusContent === 'string') {
+    const hasFmKeys = Boolean(effectiveFm && typeof effectiveFm === 'object' && Object.keys(effectiveFm).length > 0);
+    if (!hasFmKeys && statusContent && typeof statusContent === 'string') {
       const match = statusContent.replace(/^\uFEFF/, '').trimStart().match(/^---\r?\n([\s\S]*?)\r?\n---/);
       if (match) return `<pre class="font-mono text-xs">${escapeHtml(`---\n${match[1].trim()}\n---`)}</pre>`;
     }
-    if (statusContent && typeof statusContent === 'string') {
+    // Only parse raw statusContent fallback when synthetic test fixtures pass partial frontmatter lacking `type`
+    if (hasFmKeys && !('type' in effectiveFm) && statusContent && typeof statusContent === 'string') {
       const match = statusContent.replace(/^\uFEFF/, '').trimStart().match(/^---\r?\n([\s\S]*?)\r?\n---/);
       if (match) {
         const parsed = {};
@@ -71,13 +83,14 @@
         for (const line of match[1].split(/\r?\n/)) {
           const trimmed = line.trim();
           if (!trimmed || trimmed.startsWith('#')) continue;
-          if (curList && trimmed.startsWith('-')) { parsed[curList].push(trimmed.slice(1).trim().replace(/^["']|["']$/g, '')); continue; }
+          if (curList && trimmed.startsWith('-')) { parsed[curList].push(unquoteYamlText(trimmed.slice(1))); continue; }
           curList = null;
           const cIdx = trimmed.indexOf(':');
           if (cIdx === -1) continue;
           const key = trimmed.slice(0, cIdx).trim(), val = trimmed.slice(cIdx + 1).trim();
+          if (!/^[A-Za-z0-9_-]+$/.test(key) || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
           if (val === '' || val === '[]') { parsed[key] = []; curList = (val === '') ? key : null; }
-          else parsed[key] = val.replace(/^["']|["']$/g, '');
+          else parsed[key] = unquoteYamlText(val);
         }
         if (Object.keys(parsed).length > 0) effectiveFm = Object.assign({}, parsed, effectiveFm);
       }

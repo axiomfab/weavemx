@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as res
 import { fileURLToPath } from 'node:url';
 import { STAGE_DIR_REGEX } from '../../../src/status_grammar.mjs';
 import { isPathWithinRoot } from '../../../src/path_resolver.mjs';
+import { parseFrontmatter } from '../../../src/frontmatter.mjs';
 
 export { STAGE_DIR_REGEX };
 
@@ -355,13 +356,18 @@ export function parseOrchestratorState(showDir) {
   const candidates = [join(showDir, 'weave.md'), join(showDir, 'state.md'), join(showDir, 'status.md')];
   for (const c of candidates) {
     if (existsSync(c)) {
-      const rawText = readFileSync(c, 'utf8').replace(/^\uFEFF/, '');
-      const fmMatch = rawText.trimStart().match(/^---\r?\n([\s\S]*?)\r?\n---/);
-      const searchScope = fmMatch ? fmMatch[1] : rawText;
-      const match = searchScope.match(/^\s*status:\s*(.+?)\s*$/im);
-      if (match) {
-        const rawStatus = match[1].trim().replace(/^["']|["']$/g, '').trim();
-        if (!rawStatus) continue;
+      const rawText = readFileSync(c, 'utf8');
+      const { frontmatter } = parseFrontmatter(rawText);
+      let rawStatus = '';
+      if (frontmatter && typeof frontmatter.status === 'string') {
+        rawStatus = frontmatter.status.trim();
+      } else if (!frontmatter || Object.keys(frontmatter).length === 0) {
+        const legacyMatch = rawText.replace(/^\uFEFF/, '').match(/^\s*status:\s*(.+?)\s*$/im);
+        if (legacyMatch) {
+          rawStatus = legacyMatch[1].trim().replace(/^["']|["']$/g, '').trim();
+        }
+      }
+      if (rawStatus) {
         const lower = rawStatus.toLowerCase();
         const { stageSlug, baseStatus, subStatus } = splitOrchestratorStatus(rawStatus);
         const stageNumMatch = stageSlug ? stageSlug.match(STAGE_SEGMENT_NUM_REGEX) : null;

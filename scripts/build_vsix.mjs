@@ -332,7 +332,8 @@ export function buildVsixPackage(options = {}) {
     { zipPath: 'extension/sidecars/panel/trackers/header_bar.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'trackers', 'header_bar.js') },
     { zipPath: 'extension/sidecars/panel/trackers/runtime_tracker.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'trackers', 'runtime_tracker.js') },
     { zipPath: 'extension/sidecars/panel/trackers/agent_panel.js', diskPath: path.join(repoRoot, 'sidecars', 'panel', 'trackers', 'agent_panel.js') },
-    // Shared WeaveMX grammar & path resolver imported by sidecars/panel/lib/*
+    // Shared WeaveMX frontmatter, grammar & path resolver imported by sidecars/panel/lib/*
+    { zipPath: 'extension/src/frontmatter.mjs', diskPath: path.join(repoRoot, 'src', 'frontmatter.mjs') },
     { zipPath: 'extension/src/status_grammar.mjs', diskPath: path.join(repoRoot, 'src', 'status_grammar.mjs') },
     { zipPath: 'extension/src/path_resolver.mjs', diskPath: path.join(repoRoot, 'src', 'path_resolver.mjs') }
   ];

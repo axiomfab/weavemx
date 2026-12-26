@@ -355,10 +355,11 @@ function buildProtocolFrontmatter(format, name, foldedLines) {
   }
 
   const singleLineDesc = foldedLines.join(' ');
+  const quotedDesc = JSON.stringify(singleLineDesc);
   if (format === 'mdc') {
     return [
       '---',
-      `description: ${singleLineDesc}`,
+      `description: ${quotedDesc}`,
       'alwaysApply: false',
       '---'
     ].join('\n');
@@ -368,7 +369,7 @@ function buildProtocolFrontmatter(format, name, foldedLines) {
   return [
     '---',
     'trigger: model_decision',
-    `description: ${singleLineDesc}`,
+    `description: ${quotedDesc}`,
     '---'
   ].join('\n');
 }
@@ -974,6 +975,8 @@ export function renderTemplate(templateSource, context, eol = '\n') {
   return eol === '\r\n' ? rendered.replace(/\n/g, '\r\n') : rendered;
 }
 
+const FORBIDDEN_FRONTMATTER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * Parses YAML frontmatter supporting scalars, booleans, multi-line lists, and folded/literal block scalars.
  * @param {string} content
@@ -982,7 +985,7 @@ export function renderTemplate(templateSource, context, eol = '\n') {
 export function parseAdapterFrontmatter(content) {
   assertNonEmptyString(content, 'content');
   const clean = content.replace(/^\uFEFF/, '');
-  const match = clean.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+  const match = clean.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/);
   if (!match) {
     throw new Error('CRITICAL: Missing or malformed YAML frontmatter block.');
   }
@@ -1005,29 +1008,83 @@ export function parseAdapterFrontmatter(content) {
     }
 
     const key = line.slice(0, colonIdx).trim();
-    const rawVal = line.slice(colonIdx + 1).trim();
+    if (!key) {
+      throw new Error(`CRITICAL: Invalid YAML frontmatter line: '${line}'.`);
+    }
+    const unquotedKey =
+      (key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))
+        ? key.slice(1, -1)
+        : key;
+    if (FORBIDDEN_FRONTMATTER_KEYS.has(key) || FORBIDDEN_FRONTMATTER_KEYS.has(unquotedKey)) {
+      throw new Error(`CRITICAL: Forbidden prototype key '${key}' in YAML frontmatter.`);
+    }
 
-    if (rawVal === '>-' || rawVal === '>' || rawVal === '|-' || rawVal === '|') {
-      const blockLines = [];
+    const afterColon = line.slice(colonIdx + 1);
+    const rawVal = /^\s*(?:#.*)?$/.test(afterColon) ? '' : afterColon.trim();
+    const blockIndicator =
+      !rawVal.startsWith('"') && !rawVal.startsWith("'")
+        ? rawVal.replace(/\s+#.*$/, '').trim()
+        : '';
+
+    if (
+      blockIndicator === '>-' ||
+      blockIndicator === '>' ||
+      blockIndicator === '|-' ||
+      blockIndicator === '|'
+    ) {
+      const rawBlockLines = [];
       i++;
       while (i < lines.length && (/^\s+/.test(lines[i]) || lines[i].trim() === '')) {
-        blockLines.push(lines[i].trim());
+        rawBlockLines.push(lines[i]);
         i++;
       }
-      const joiner = rawVal.startsWith('>') ? ' ' : '\n';
-      frontmatter[key] = blockLines.filter(Boolean).join(joiner).trim();
+
+      if (blockIndicator.startsWith('>')) {
+        frontmatter[key] = rawBlockLines
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+      } else {
+        const nonEmptyLines = rawBlockLines.filter((l) => l.trim().length > 0);
+        if (nonEmptyLines.length === 0) {
+          frontmatter[key] = '';
+        } else {
+          const minIndent = Math.min(...nonEmptyLines.map((l) => l.match(/^\s*/)[0].length));
+          const dedented = rawBlockLines.map((l) =>
+            l.trim().length === 0 ? '' : l.slice(minIndent)
+          );
+          while (dedented.length > 0 && dedented[dedented.length - 1] === '') {
+            dedented.pop();
+          }
+          frontmatter[key] = dedented.join('\n');
+        }
+      }
       continue;
     }
 
     if (rawVal === '') {
       const items = [];
       i++;
-      while (i < lines.length && /^\s*-\s+/.test(lines[i])) {
-        const itemVal = lines[i].replace(/^\s*-\s+/, '').trim();
-        items.push(unquoteYamlScalar(itemVal));
+      while (i < lines.length) {
+        const itemLine = lines[i];
+        const itemTrimmed = itemLine.trim();
+        if (!itemTrimmed || itemTrimmed.startsWith('#')) {
+          i++;
+          continue;
+        }
+        if (!/^\s*-(?:\s+|$)/.test(itemLine)) {
+          break;
+        }
+        const afterDash = itemLine.replace(/^\s*-/, '');
+        if (/^\s*(?:#.*)?$/.test(afterDash)) {
+          items.push(null);
+        } else {
+          items.push(parseYamlScalar(afterDash.trim()));
+        }
         i++;
       }
-      frontmatter[key] = items;
+      frontmatter[key] = items.length > 0 ? items : null;
       continue;
     }
 
@@ -1035,21 +1092,76 @@ export function parseAdapterFrontmatter(content) {
     i++;
   }
 
-  return { frontmatter, body: match[2] };
+  return { frontmatter, body: match[2] ?? '' };
 }
 
 function unquoteYamlScalar(val) {
-  if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-    return val.slice(1, -1);
+  if (val.startsWith('"')) {
+    let closeIdx = -1;
+    for (let i = 1; i < val.length; i++) {
+      if (val[i] === '\\') {
+        i++;
+      } else if (val[i] === '"') {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx === -1) {
+      throw new Error(`CRITICAL: Unterminated double-quoted YAML scalar: '${val}'.`);
+    }
+    const rest = val.slice(closeIdx + 1);
+    if (rest && !/^\s+#/.test(rest)) {
+      throw new Error(`CRITICAL: Invalid trailing characters after double-quoted YAML scalar: '${val}'.`);
+    }
+    const quoted = val.slice(0, closeIdx + 1);
+    try {
+      return JSON.parse(quoted);
+    } catch (err) {
+      throw new Error(`CRITICAL: Invalid double-quoted YAML scalar ${quoted}: ${err.message}`);
+    }
   }
+
+  if (val.startsWith("'")) {
+    let closeIdx = -1;
+    for (let i = 1; i < val.length; i++) {
+      if (val[i] === "'") {
+        if (val[i + 1] === "'") {
+          i++;
+        } else {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    if (closeIdx === -1) {
+      throw new Error(`CRITICAL: Unterminated single-quoted YAML scalar: '${val}'.`);
+    }
+    const rest = val.slice(closeIdx + 1);
+    if (rest && !/^\s+#/.test(rest)) {
+      throw new Error(`CRITICAL: Invalid trailing characters after single-quoted YAML scalar: '${val}'.`);
+    }
+    return val.slice(1, closeIdx).replace(/''/g, "'");
+  }
+
   return val;
 }
 
 function parseYamlScalar(raw) {
-  if (raw === 'true') return true;
-  if (raw === 'false') return false;
-  if (raw === 'null' || raw === '~') return null;
-  return unquoteYamlScalar(raw);
+  const val = raw.trim();
+  if (!val) return null;
+  if (val.startsWith('"') || val.startsWith("'")) {
+    return unquoteYamlScalar(val);
+  }
+
+  const cleaned = val.replace(/\s+#.*$/, '').trim();
+  if (/:(?:\s|$)/.test(cleaned)) {
+    throw new Error(`CRITICAL: Unquoted ': ' is invalid in YAML 1.2 plain scalar: '${cleaned}'.`);
+  }
+  if (cleaned === '[]') return [];
+  if (cleaned === 'true') return true;
+  if (cleaned === 'false') return false;
+  if (cleaned === 'null' || cleaned === '~') return null;
+  return cleaned;
 }
 
 /**

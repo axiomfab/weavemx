@@ -1387,3 +1387,74 @@ test('Reset & Wildcard weave.md Guards (Issue #61) - refuses reset on plain docs
   }
 });
 
+test('Output Promotion & Verification Consistency (Issue #63) - blocks zero-file dir-target bypass, promotes on awaiting_review, migrates legacy deliverable on conversation_id update, and checks target/order in weaveRead', () => {
+  const tmp = createTempDir();
+  try {
+    const runDir = path.join(tmp, 'runs', 'show_63');
+    const stageDir = path.join(runDir, 'stage01_setup');
+    const writerDir = path.join(stageDir, 'agents', 'writer');
+
+    // 1. Directory-targeted promotion ('article.md: ${RUN_DIR}/') must fail when zero files exist
+    statusInit(writerDir, {
+      type: 'agent',
+      status: 'initialized',
+      outputs: ['article.md: ${RUN_DIR}/']
+    });
+    assert.throws(
+      () => statusUpdate(writerDir, 'completed', 'No file written'),
+      /Output file does not exist on disk/
+    );
+
+    // 2. awaiting_review promotes pre-declared '<local>: <target>' bindings
+    fs.writeFileSync(path.join(writerDir, 'article.md'), '# Reviewable Draft', 'utf-8');
+    statusUpdate(writerDir, 'awaiting_review', 'Ready for gate review', 'article.md');
+    assert.equal(fs.readFileSync(path.join(runDir, 'article.md'), 'utf-8'), '# Reviewable Draft');
+
+    // 3. Legacy deliverable field migrates cleanly on status-omitted conversation_id update
+    const legacyDir = path.join(stageDir, 'agents', 'legacy_worker');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyDir, 'weave.md'),
+      '---\nstatus: "initialized"\ndeliverable: "old.md"\n---\n# Legacy\n',
+      'utf-8'
+    );
+    const convRes = statusUpdate(legacyDir, null, null, null, {
+      conversationId: '11111111-2222-4333-8444-555555555555'
+    });
+    assert.equal(convRes.success, true);
+    assert.deepEqual(statusRead(legacyDir).outputs, ['old.md']);
+
+    // 4. outputsMatchExpected rejects mismatched target paths and accepts reordered output arrays
+    const multiDir = path.join(stageDir, 'agents', 'multi_worker');
+    statusInit(multiDir, {
+      type: 'agent',
+      status: 'initialized',
+      outputs: ['a.md: ${RUN_DIR}/01_a.md', 'b.md: ${RUN_DIR}/02_b.md']
+    });
+    fs.writeFileSync(path.join(multiDir, 'a.md'), 'A', 'utf-8');
+    fs.writeFileSync(path.join(multiDir, 'b.md'), 'B', 'utf-8');
+    statusUpdate(multiDir, 'completed', 'Done');
+
+    // Reordered expected_outputs succeeds
+    const reorderedRead = statusRead(multiDir, ['b.md: ${RUN_DIR}/02_b.md', 'a.md: ${RUN_DIR}/01_a.md'], 'completed');
+    assert.equal(reorderedRead.status, 'completed');
+
+    // Mismatched target path ('${RUN_DIR}/WRONG.md') fails
+    assert.throws(
+      () => statusRead(multiDir, ['a.md: ${RUN_DIR}/WRONG.md', 'b.md: ${RUN_DIR}/02_b.md'], 'completed'),
+      /CRITICAL: Outputs mismatch/
+    );
+
+    // 5. Single-dir weaveRead(..., undefined, 'completed') verifies declared outputs exist on disk
+    fs.unlinkSync(path.join(multiDir, 'a.md'));
+    fs.unlinkSync(path.join(runDir, '01_a.md'));
+    assert.throws(
+      () => statusRead(multiDir, undefined, 'completed'),
+      /Output file does not exist on disk/
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+

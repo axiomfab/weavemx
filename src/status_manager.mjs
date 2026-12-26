@@ -796,12 +796,20 @@ export function extractAgentVerdict(status, body, localTextFiles = []) {
  * @returns {string}
  */
 function deriveBatchAgentId(resolvedDir) {
-  const parts = resolvedDir.split(path.sep);
-  const agentsIdx = parts.lastIndexOf('agents');
-  if (agentsIdx !== -1 && agentsIdx + 1 < parts.length) {
-    return parts.slice(agentsIdx + 1).join('/');
+  const canonical = path.resolve(resolvedDir);
+  const parts = canonical.split(path.sep);
+  const roots = inferLookupRoots(canonical);
+  const minSearchIdx = roots.contextDir ? roots.contextDir.split(path.sep).length : 0;
+  for (let i = parts.length - 1; i >= minSearchIdx; i--) {
+    if (parts[i] === 'agents' && i + 1 < parts.length) {
+      const tailParts = parts.slice(i + 1);
+      if (!tailParts.includes('runs') && !tailParts.includes('output')) {
+        return tailParts.join('/');
+      }
+      break;
+    }
   }
-  return path.basename(resolvedDir);
+  return path.basename(canonical);
 }
 
 /**

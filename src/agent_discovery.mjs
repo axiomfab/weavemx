@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { parseFrontmatter } from './frontmatter.mjs';
+import { inferLookupRoots } from './path_resolver.mjs';
+import { STAGE_DIR_REGEX } from './status_grammar.mjs';
 
 /**
  * Reads up to the first 1,024 bytes (1KB) of a file with UTF-8 boundary safety.
@@ -107,8 +109,36 @@ export function scanForAgents(baseDir) {
     }
   }
 
-  const baseParts = path.resolve(baseDir).split(path.sep);
-  const agentsIdx = baseParts.lastIndexOf('agents');
+  const resolvedBase = path.resolve(baseDir);
+  const baseParts = resolvedBase.split(path.sep);
+  const roots = inferLookupRoots(resolvedBase);
+  const minSearchIdx = roots.contextDir ? roots.contextDir.split(path.sep).length : 0;
+
+  let hasChildAgentsOrStages = false;
+  if (fs.existsSync(resolvedBase)) {
+    try {
+      const topEntries = fs.readdirSync(resolvedBase, { withFileTypes: true });
+      hasChildAgentsOrStages = topEntries.some(
+        (ent) => ent.isDirectory() && (ent.name === 'agents' || ent.name === 'runs' || ent.name === 'output' || STAGE_DIR_REGEX.test(ent.name))
+      );
+    } catch {
+      hasChildAgentsOrStages = false;
+    }
+  }
+
+  let agentsIdx = -1;
+  if (!hasChildAgentsOrStages) {
+    for (let i = baseParts.length - 1; i >= minSearchIdx; i--) {
+      if (baseParts[i] === 'agents') {
+        const tailParts = baseParts.slice(i + 1);
+        if (!tailParts.includes('runs') && !tailParts.includes('output')) {
+          agentsIdx = i;
+        }
+        break;
+      }
+    }
+  }
+
   if (agentsIdx !== -1) {
     const initialPrefix = baseParts.slice(agentsIdx + 1).join('/');
     scanInsideAgents(baseDir, initialPrefix);

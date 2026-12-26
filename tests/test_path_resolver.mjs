@@ -404,3 +404,54 @@ test('mirrorOutputFiles Security & Collision Guards (Issue #58) - rejects symlin
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Ancestor agents Directory & runs/output Context Slug (Issue #62) - preserves RUN_DIR/PROJECT_DIR resolution and clean agent_id discovery', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-issue62-'));
+  try {
+    const { weaveInit, weaveReadBatch } = await import('../src/status_manager.mjs');
+    const { discoverAgents } = await import('../src/agent_discovery.mjs');
+
+    // 1. Workspace nested under an ancestor directory named 'agents'
+    const wsRoot = path.join(tmp, 'agents', 'my-project');
+    const runDir = path.join(wsRoot, 'runs', 'kidswiki_rocket');
+    const stageDir = path.join(runDir, 'stage01_editorial');
+    const writerDir = path.join(stageDir, 'agents', 'writer');
+    const nestedDir = path.join(stageDir, 'agents', 'act_1', 'researcher');
+
+    weaveInit(writerDir, { type: 'agent', status: 'initialized' });
+    weaveInit(nestedDir, { type: 'agent', status: 'initialized' });
+
+    const writerRoots = inferLookupRoots(writerDir);
+    assert.equal(writerRoots.workspaceRoot, wsRoot);
+    assert.equal(writerRoots.contextDir, runDir);
+
+    const discovered = discoverAgents(stageDir, 'initialized');
+    const ids = discovered.agents.map((a) => a.agent_id).sort();
+    assert.deepEqual(ids, ['act_1/researcher', 'writer']);
+
+    const batchRes = weaveReadBatch({ stage_dir: stageDir });
+    assert.deepEqual(batchRes.agents.map((a) => a.agent_id).sort(), ['act_1/researcher', 'writer']);
+
+    // Also works for standalone workspace under '.../agents/standalone_proj' without runs/
+    const standaloneWs = path.join(tmp, 'agents', 'standalone_proj');
+    const customAgent = path.join(standaloneWs, 'custom_worker');
+    weaveInit(customAgent, { type: 'agent', status: 'initialized' });
+    const singleBatch = weaveReadBatch({ dirs: [customAgent] });
+    // Even without runs/, standalone project with custom_worker directly under it derives basename or clean id
+    assert.equal(singleBatch.agents.length, 1);
+
+    // 2. <context_slug> named 'runs' or 'output'
+    const runsSlugWorker = path.join(wsRoot, 'runs', 'runs', 'stage01_setup', 'agents', 'writer');
+    const runsSlugRoots = inferLookupRoots(runsSlugWorker);
+    assert.equal(runsSlugRoots.workspaceRoot, wsRoot);
+    assert.equal(runsSlugRoots.contextDir, path.join(wsRoot, 'runs', 'runs'));
+
+    const outputSlugWorker = path.join(wsRoot, 'output', 'output', 'agents', 'writer');
+    const outputSlugRoots = inferLookupRoots(outputSlugWorker);
+    assert.equal(outputSlugRoots.workspaceRoot, wsRoot);
+    assert.equal(outputSlugRoots.contextDir, path.join(wsRoot, 'output', 'output'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

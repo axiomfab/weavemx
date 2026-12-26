@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { isPathWithinRoot, resolveSafeMediaPath } from '../sidecars/panel/lib/input_verifier.mjs';
 import { executeStatusUpdate, readStageAgents } from '../sidecars/panel/lib/status_tool.mjs';
 import { buildSidecarIndexHtml, resolveHostTheme, serializeHostCssVariables } from '../sidecars/panel/lib/host_theme.mjs';
-import { resolveSafeWorkspaceRoot, evaluatePipelineStages } from '../sidecars/panel/lib/pipeline.mjs';
+import { resolveSafeWorkspaceRoot, resolveEffectiveWorkspace, getAllContextDirs, evaluatePipelineStages } from '../sidecars/panel/lib/pipeline.mjs';
 import { weaveInit, weaveUpdate, weaveVerify, weaveRead, writeStatusFileAtomic } from '../src/status_manager.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -345,4 +345,64 @@ test('Symlink Containment & Atomic Writes (#59) - blocks dangling symlink escape
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
 });
+
+test('Workspace Root Escalation Guards (#60) - blocks $HOME workspaceUri, runs-named workspace parent escape, unverified worktrees, and standalone weave.md escalation', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-sec60-'));
+  try {
+    const defaultWs = path.join(tmpBase, 'default_ws');
+    fs.mkdirSync(defaultWs, { recursive: true });
+
+    // 1. resolveSafeWorkspaceRoot rejects os.homedir() even if markers like .claude/.cursor exist
+    const homeUri = pathToFileURL(os.homedir()).href;
+    assert.equal(resolveSafeWorkspaceRoot(defaultWs, homeUri), path.resolve(defaultWs));
+
+    // 2. resolveEffectiveWorkspace never steps above workspaceDir when workspaceDir is named 'runs' or 'output'
+    const runsNamedWs = path.join(tmpBase, 'runs');
+    const subShow = path.join(runsNamedWs, 'sub_project');
+    fs.mkdirSync(subShow, { recursive: true });
+    assert.equal(
+      path.resolve(resolveEffectiveWorkspace(runsNamedWs, subShow)),
+      path.resolve(runsNamedWs),
+      'Workspace named runs must not escalate to parent directory'
+    );
+
+    // 3. getAllContextDirs ignores symlinked worktrees escaping workspace and unverified .git/worktrees pointers
+    const outsideWt = path.join(tmpBase, 'outside_wt');
+    fs.mkdirSync(path.join(outsideWt, 'runs', 'secret_run', 'stage01_setup'), { recursive: true });
+    fs.mkdirSync(path.join(defaultWs, 'worktrees'), { recursive: true });
+    fs.symlinkSync(outsideWt, path.join(defaultWs, 'worktrees', 'escaped_wt'));
+
+    fs.mkdirSync(path.join(defaultWs, '.git', 'worktrees', 'spoofed'), { recursive: true });
+    fs.writeFileSync(
+      path.join(defaultWs, '.git', 'worktrees', 'spoofed', 'gitdir'),
+      `${path.join(outsideWt, '.git')}\n`,
+      'utf8'
+    );
+    const discovered = getAllContextDirs(defaultWs);
+    assert.equal(discovered.some((d) => d.id === 'secret_run'), false);
+
+    // 4. VS Code extension inferContextAndWorkspace scopes standalone weave.md to docDir (never $HOME, /, or unrelated workspace)
+    const { createRequire } = await import('node:module');
+    const req = createRequire(import.meta.url);
+    const extMod = req('../extensions/vscode-viewer/extension.js');
+    const { inferLookupRoots } = await import('../src/path_resolver.mjs');
+
+    const standaloneHomeDoc = path.join(os.homedir(), 'Downloads', 'weave.md');
+    const resNoWs = extMod.inferContextAndWorkspace(standaloneHomeDoc, null, inferLookupRoots);
+    assert.equal(resNoWs.workspaceRoot, path.join(os.homedir(), 'Downloads'));
+    assert.notEqual(resNoWs.workspaceRoot, path.resolve(os.homedir()));
+
+    const unrelatedWs = path.join(tmpBase, 'unrelated_open_project');
+    fs.mkdirSync(unrelatedWs, { recursive: true });
+    const resUnrelated = extMod.inferContextAndWorkspace(standaloneHomeDoc, unrelatedWs, inferLookupRoots);
+    assert.equal(resUnrelated.workspaceRoot, path.join(os.homedir(), 'Downloads'));
+
+    const tmpRootDoc = path.join(path.parse(tmpBase).root, 'tmp', 'weave.md');
+    const resTmp = extMod.inferContextAndWorkspace(tmpRootDoc, null, inferLookupRoots);
+    assert.notEqual(resTmp.workspaceRoot, path.parse(tmpBase).root);
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
 

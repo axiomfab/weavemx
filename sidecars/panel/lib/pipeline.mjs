@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import os from 'node:os';
 import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STAGE_DIR_REGEX } from '../../../src/status_grammar.mjs';
@@ -22,8 +23,8 @@ const WORKSPACE_ROOT_MARKERS = Object.freeze([
 
 /**
  * Safely resolves an optional `workspaceUri` (`file://...`) from sidecar HTTP requests,
- * rejecting filesystem roots, non-existent/non-directory targets, and directories that
- * neither lie within `defaultWorkspace` nor contain any recognized project/WeaveMX root marker.
+ * rejecting filesystem roots, user home directories, non-existent/non-directory targets,
+ * and directories that neither lie within `defaultWorkspace` nor contain any recognized marker.
  * @param {string} defaultWorkspace
  * @param {unknown} workspaceUri
  * @returns {string}
@@ -43,6 +44,10 @@ export function resolveSafeWorkspaceRoot(defaultWorkspace, workspaceUri) {
     return fallback;
   }
   if (candidate === parsePath(candidate).root) {
+    return fallback;
+  }
+  const homeRoot = resolvePath(os.homedir());
+  if (candidate === homeRoot && fallback !== homeRoot) {
     return fallback;
   }
   if (!existsSync(candidate)) {
@@ -105,10 +110,18 @@ export function resolveEffectiveWorkspace(workspaceDir, showDir) {
     return workspaceDir;
   }
   if (isAbsolute(showDir) && existsSync(showDir)) {
-    const parentDir = dirname(showDir);
+    const resolvedWs = resolvePath(workspaceDir);
+    const parentDir = resolvePath(dirname(showDir));
     const parentBase = basename(parentDir).toLowerCase();
-    if (parentBase === 'runs' || parentBase === 'output') {
-      return dirname(parentDir);
+    if ((parentBase === 'runs' || parentBase === 'output') && parentDir !== resolvedWs) {
+      const candidateRoot = dirname(parentDir);
+      const homeRoot = resolvePath(os.homedir());
+      if (
+        candidateRoot !== parsePath(candidateRoot).root &&
+        (candidateRoot !== homeRoot || resolvedWs === homeRoot)
+      ) {
+        return candidateRoot;
+      }
     }
   }
   return workspaceDir;
@@ -221,11 +234,12 @@ export function getAllContextDirs(workspaceDir) {
 
   for (const relParts of [['.solony', 'worktrees'], ['.worktrees'], ['.claude', 'worktrees'], ['worktrees']]) {
     const worktreesRoot = join(workspaceDir, ...relParts);
-    if (!existsSync(worktreesRoot)) continue;
+    if (!existsSync(worktreesRoot) || !isPathWithinRoot(worktreesRoot, workspaceDir, false)) continue;
     try {
       for (const wt of readdirSync(worktreesRoot, { withFileTypes: true })) {
-        if (isDirOrLinkedDir(worktreesRoot, wt)) {
-          addWorktreeCandidate(join(worktreesRoot, wt.name), wt.name);
+        const wtCandidate = join(worktreesRoot, wt.name);
+        if (isDirOrLinkedDir(worktreesRoot, wt) && isPathWithinRoot(wtCandidate, workspaceDir, false)) {
+          addWorktreeCandidate(wtCandidate, wt.name);
         }
       }
     } catch {
@@ -234,16 +248,24 @@ export function getAllContextDirs(workspaceDir) {
   }
 
   const gitWorktreesMeta = join(workspaceDir, '.git', 'worktrees');
-  if (existsSync(gitWorktreesMeta)) {
+  if (existsSync(gitWorktreesMeta) && isPathWithinRoot(gitWorktreesMeta, workspaceDir, false)) {
     try {
       for (const wtMeta of readdirSync(gitWorktreesMeta, { withFileTypes: true })) {
         if (!wtMeta.isDirectory()) continue;
-        const gitdirFile = join(gitWorktreesMeta, wtMeta.name, 'gitdir');
-        if (!existsSync(gitdirFile)) continue;
+        const metaDir = join(gitWorktreesMeta, wtMeta.name);
+        const gitdirFile = join(metaDir, 'gitdir');
+        if (!existsSync(gitdirFile) || lstatSync(gitdirFile).isSymbolicLink()) continue;
         const rawTarget = readFileSync(gitdirFile, 'utf8').trim();
         if (!rawTarget) continue;
-        const resolvedDotGit = resolvePath(join(gitWorktreesMeta, wtMeta.name), rawTarget);
+        const resolvedDotGit = resolvePath(metaDir, rawTarget);
         const wtRoot = basename(resolvedDotGit) === '.git' ? dirname(resolvedDotGit) : resolvedDotGit;
+        const wtDotGit = join(wtRoot, '.git');
+        if (!existsSync(wtDotGit) || lstatSync(wtDotGit).isSymbolicLink() || !statSync(wtDotGit).isFile()) continue;
+        const backText = readFileSync(wtDotGit, 'utf8').trim();
+        const backMatch = backText.match(/^gitdir:\s*(.+)$/im);
+        if (!backMatch || !backMatch[1]) continue;
+        const resolvedBackDir = resolvePath(wtRoot, backMatch[1].trim());
+        if (!isPathWithinRoot(resolvedBackDir, gitWorktreesMeta, false)) continue;
         addWorktreeCandidate(wtRoot, wtMeta.name);
       }
     } catch {

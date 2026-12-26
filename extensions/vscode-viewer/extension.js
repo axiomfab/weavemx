@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -116,24 +117,43 @@ function inferContextAndWorkspace(documentFsPath, vscodeWorkspaceRoot, inferLook
   const { contextDir: inferredContextDir, workspaceRoot: inferredWsRoot } = inferLookupRootsFn(docDir);
 
   let contextDir = inferredContextDir || docDir;
-  let workspaceRoot = inferredWsRoot || (vscodeWorkspaceRoot ? path.resolve(vscodeWorkspaceRoot) : path.dirname(docDir));
+  const safeInferredWs = (inferredWsRoot && path.resolve(inferredWsRoot) !== path.parse(path.resolve(inferredWsRoot)).root)
+    ? path.resolve(inferredWsRoot)
+    : null;
+  const homeRoot = path.resolve(os.homedir());
+
+  let containingVsWs = null;
+  if (vscodeWorkspaceRoot && typeof vscodeWorkspaceRoot === 'string') {
+    const resolvedVs = path.resolve(vscodeWorkspaceRoot);
+    if (resolvedVs !== path.parse(resolvedVs).root && resolvedVs !== homeRoot) {
+      const normVs = process.platform === 'win32' ? resolvedVs.toLowerCase() : resolvedVs;
+      const normDoc = process.platform === 'win32' ? absDocPath.toLowerCase() : absDocPath;
+      if (normDoc === normVs || normDoc.startsWith(normVs + path.sep)) {
+        containingVsWs = resolvedVs;
+      }
+    }
+  }
+
+  let workspaceRoot = (safeInferredWs && safeInferredWs !== homeRoot ? safeInferredWs : null)
+    || containingVsWs
+    || contextDir;
 
   // Promote worktree roots (`.solony/worktrees/<wt>`, `.worktrees/<wt>`, `.claude/worktrees/<wt>`, or `.git` gitfile)
   // to canonical parent workspace so getAllShowDirs lists both main and worktree runs
-  if (inferredWsRoot) {
+  if (safeInferredWs) {
     let promotedRoot = null;
-    const normalizedWs = inferredWsRoot.replace(/\\/g, '/');
+    const normalizedWs = safeInferredWs.replace(/\\/g, '/');
     const wtMatch = normalizedWs.match(/^(.+)\/(?:\.solony\/worktrees|\.claude\/worktrees|\.worktrees|worktrees)\/[^/]+$/);
     if (wtMatch && wtMatch[1]) {
       promotedRoot = path.resolve(wtMatch[1]);
     } else {
-      const dotGit = path.join(inferredWsRoot, '.git');
+      const dotGit = path.join(safeInferredWs, '.git');
       try {
         if (fs.existsSync(dotGit) && fs.statSync(dotGit).isFile()) {
           const gitFileText = fs.readFileSync(dotGit, 'utf8').trim();
           const m = gitFileText.match(/^gitdir:\s*(.+)$/im);
           if (m && m[1]) {
-            const resolvedGitDir = path.resolve(inferredWsRoot, m[1].trim()).replace(/\\/g, '/');
+            const resolvedGitDir = path.resolve(safeInferredWs, m[1].trim()).replace(/\\/g, '/');
             const gitWtMatch = resolvedGitDir.match(/^(.+)\/\.git\/worktrees\/[^/]+$/);
             if (gitWtMatch && gitWtMatch[1] && fs.existsSync(gitWtMatch[1])) {
               promotedRoot = path.resolve(gitWtMatch[1]);
@@ -145,14 +165,13 @@ function inferContextAndWorkspace(documentFsPath, vscodeWorkspaceRoot, inferLook
       }
     }
 
-    if (promotedRoot) {
+    if (promotedRoot && promotedRoot !== path.parse(promotedRoot).root && promotedRoot !== homeRoot) {
       workspaceRoot = promotedRoot;
-    } else if (vscodeWorkspaceRoot) {
-      const resolvedVsWs = path.resolve(vscodeWorkspaceRoot);
-      const normVs = process.platform === 'win32' ? resolvedVsWs.toLowerCase() : resolvedVsWs;
-      const normInf = process.platform === 'win32' ? path.resolve(inferredWsRoot).toLowerCase() : path.resolve(inferredWsRoot);
+    } else if (containingVsWs) {
+      const normVs = process.platform === 'win32' ? containingVsWs.toLowerCase() : containingVsWs;
+      const normInf = process.platform === 'win32' ? safeInferredWs.toLowerCase() : safeInferredWs;
       if (normInf === normVs || normInf.startsWith(normVs + path.sep)) {
-        workspaceRoot = resolvedVsWs;
+        workspaceRoot = containingVsWs;
       }
     }
   }
@@ -512,7 +531,10 @@ class WeaveCustomEditorProvider {
     const wsFolder = (vscode.workspace && typeof vscode.workspace.getWorkspaceFolder === 'function')
       ? vscode.workspace.getWorkspaceFolder(document.uri)
       : null;
-    const vscodeWsRoot = wsFolder?.uri?.fsPath || vscode.workspace?.workspaceFolders?.[0]?.uri?.fsPath || null;
+    const matchedFolder = !wsFolder && Array.isArray(vscode.workspace?.workspaceFolders)
+      ? vscode.workspace.workspaceFolders.find((f) => f?.uri?.fsPath && mods.isPathWithinRoot(document.uri.fsPath, f.uri.fsPath, false))
+      : null;
+    const vscodeWsRoot = wsFolder?.uri?.fsPath || matchedFolder?.uri?.fsPath || null;
 
     const inferred = inferContextAndWorkspace(document.uri.fsPath, vscodeWsRoot, mods.inferLookupRoots);
     const workspaceRoot = inferred.workspaceRoot;

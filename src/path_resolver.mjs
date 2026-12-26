@@ -417,7 +417,10 @@ export function verifyOutputFiles(resolvedDir, outputs) {
   }
   const canonicalAgentDir = path.resolve(resolvedDir);
   const roots = inferLookupRoots(canonicalAgentDir);
-  const allowedTargetRoots = [roots.contextDir, roots.workspaceRoot, canonicalAgentDir].filter(Boolean);
+  const nonRootWorkspace = (roots.workspaceRoot && path.resolve(roots.workspaceRoot) !== path.parse(path.resolve(roots.workspaceRoot)).root)
+    ? roots.workspaceRoot
+    : null;
+  const allowedTargetRoots = [roots.contextDir, nonRootWorkspace, canonicalAgentDir].filter(Boolean);
   const isAllowedTargetDir = (cand) => allowedTargetRoots.some(root => isPathWithinRoot(cand, root, true));
   const isAllowedTargetFile = (cand) => allowedTargetRoots.some(root => isPathWithinRoot(cand, root, false));
   const allMatches = [];

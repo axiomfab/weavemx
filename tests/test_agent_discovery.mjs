@@ -170,3 +170,42 @@ test('discoverAgents - Failure Path 6: invalid filter_status throws TypeError', 
   });
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('discoverAgents (Issue #46) - Happy Path: discovers multi-input agents whose weave.md frontmatter exceeds 1KB without truncation or UTF-8 boundary corruption', () => {
+  const root = createTempDir();
+  const stageDir = path.join(root, 'stage04_assembly');
+  const compilerDir = path.join(stageDir, 'agents', 'compiler');
+  const manyInputs = Array.from(
+    { length: 28 },
+    (_, idx) => `segment_${String(idx + 1).padStart(2, '0')}.md: \${RUN_DIR}/stage03_writing/agents/writer_seg_${String(idx + 1).padStart(2, '0')}/draft.md`
+  );
+
+  weaveInit(
+    compilerDir,
+    'agent',
+    'initialized',
+    '.agent/agents/stage4_compiler.md',
+    manyInputs,
+    ['final_script.md: ${RUN_DIR}/04_final_script.md']
+  );
+
+  const statusBytes = fs.statSync(path.join(compilerDir, 'weave.md')).size;
+  assert.ok(statusBytes > 2048, `Expected weave.md frontmatter > 2KB, got ${statusBytes} bytes`);
+
+  const res = discoverAgents(stageDir, 'initialized');
+  assert.equal(res.total_matching, 1);
+  assert.equal(res.agents[0].agent_id, 'compiler');
+  assert.equal(res.agents[0].status, 'initialized');
+  assert.equal(res.agents[0].inputs.length, 28);
+  assert.deepEqual(res.agents[0].inputs, manyInputs);
+
+  // Verify readFirst1KB strips incomplete trailing multi-byte UTF-8 sequence cleanly instead of emitting U+FFFD
+  const utf8File = path.join(root, 'utf8_boundary.md');
+  const prefix = 'A'.repeat(1023);
+  fs.writeFileSync(utf8File, `${prefix}\u2014tail`, 'utf-8'); // \u2014 is 3 bytes at offsets 1023..1025
+  const slice = readFirst1KB(utf8File);
+  assert.equal(slice.includes('\uFFFD'), false);
+  assert.equal(slice.length, 1023);
+
+  fs.rmSync(root, { recursive: true, force: true });
+});

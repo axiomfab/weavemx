@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { parseFrontmatter } from './frontmatter.mjs';
 
 /**
- * Reads the first 1,024 bytes (1KB) of a file to extract frontmatter efficiently.
+ * Reads up to the first 1,024 bytes (1KB) of a file with UTF-8 boundary safety.
  * @param {string} filePath 
  * @returns {string}
  */
@@ -12,7 +13,46 @@ export function readFirst1KB(filePath) {
   try {
     const buffer = Buffer.alloc(1024);
     const bytesRead = fs.readSync(fd, buffer, 0, 1024, 0);
-    return buffer.toString('utf-8', 0, bytesRead);
+    return new StringDecoder('utf8').write(buffer.subarray(0, bytesRead));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Reads a weave.md file in 4KB chunks until the closing YAML frontmatter delimiter (`---`)
+ * is captured (up to `maxBytes`), preventing >1KB multi-input frontmatter truncation while
+ * avoiding full reads of large markdown status logs.
+ * @param {string} filePath
+ * @param {number} [maxBytes=262144]
+ * @returns {string}
+ */
+export function readFrontmatterChunk(filePath, maxBytes = 262144) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const chunkSize = 4096;
+    let totalRead = 0;
+    const decoder = new StringDecoder('utf8');
+    let text = '';
+
+    while (totalRead < maxBytes) {
+      const toRead = Math.min(chunkSize, maxBytes - totalRead);
+      const buf = Buffer.alloc(toRead);
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, totalRead);
+      if (bytesRead <= 0) break;
+      totalRead += bytesRead;
+      text += decoder.write(buf.subarray(0, bytesRead));
+
+      const clean = text.replace(/^\uFEFF/, '').trimStart();
+      if (!clean.startsWith('---')) {
+        break;
+      }
+      if (/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.test(clean)) {
+        break;
+      }
+    }
+    text += decoder.end();
+    return text;
   } finally {
     fs.closeSync(fd);
   }
@@ -106,7 +146,7 @@ export function discoverAgents(directory, filterStatus = 'initialized', limit = 
   const matching = [];
 
   for (const item of items) {
-    const chunk = readFirst1KB(item.statusFile);
+    const chunk = readFrontmatterChunk(item.statusFile);
     const { frontmatter } = parseFrontmatter(chunk);
     const status = typeof frontmatter.status === 'string' ? frontmatter.status : '';
 

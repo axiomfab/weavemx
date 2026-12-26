@@ -450,3 +450,117 @@ test('formatHumanLogBody (Issue #50) - strips weaveInit-generated "# <Name> Stat
   assert.doesNotMatch(formattedOrch, /#\s*Pipeline Status/);
   assert.match(formattedOrch, /\[stage01_setup\/in_progress\]/);
 });
+
+test('Issue #79 - calculateActiveRuntime & calculateStageRuntime capture leading backticked status instead of parenthetical backticks in notes', () => {
+  const body = [
+    '- 2026-03-26T10:00:00.000Z: `in_progress` - Auditing (`01_draft.md`)',
+    '- 2026-03-26T10:00:45.000Z: `waiting/review` - Sent (`01_draft.md`) for review',
+    '- 2026-03-26T10:02:00.000Z: `in_progress/revise` - Updating (`02_final.md`) and (`03_notes.md`)',
+    '- 2026-03-26T10:02:30.000Z: `completed` - Published (`02_final.md`)'
+  ].join('\n');
+
+  const activeRes = RuntimeTracker.calculateActiveRuntime(body, 'completed');
+  assert.equal(activeRes.seconds, 75);
+  assert.equal(activeRes.isRunning, false);
+  assert.equal(activeRes.formatted, '1m 15s');
+
+  const liveBody = '- 2026-03-26T10:00:00.000Z: `in_progress` - Auditing (`01_draft.md`)';
+  const nowMs = Date.parse('2026-03-26T10:00:20.000Z');
+  const liveRes = RuntimeTracker.calculateActiveRuntime(liveBody, '', nowMs);
+  assert.equal(liveRes.seconds, 20);
+  assert.equal(liveRes.isRunning, true);
+
+  const stageRes = RuntimeTracker.calculateStageRuntime([
+    { type: 'agent', frontmatter: { status: 'in_progress' }, body: liveBody }
+  ], nowMs);
+  assert.equal(stageRes.seconds, 20);
+  assert.equal(stageRes.isRunning, true);
+});
+
+test('Issue #79 - calculateStageRuntime clamps active agent interval when nowMs <= lastEntry.timestamp so lastStartMs never jumps across idle gaps', () => {
+  const agent1Body = [
+    '- 2026-03-26T10:00:00.000Z: `in_progress` - First agent started',
+    '- 2026-03-26T10:01:00.000Z: `completed` - First agent finished'
+  ].join('\n');
+  const agent2StartIso = '2026-03-26T10:11:00.000Z';
+  const agent2StartMs = Date.parse(agent2StartIso);
+  const agent2Body = `- ${agent2StartIso}: \`in_progress\` - Second agent started after 10m idle gap`;
+
+  const nodes = [
+    { type: 'agent', frontmatter: { status: 'completed' }, body: agent1Body },
+    { type: 'agent', frontmatter: { status: 'in_progress' }, body: agent2Body }
+  ];
+
+  // Exact same millisecond (nowMs === lastEntry.timestamp)
+  const sameMsRes = RuntimeTracker.calculateStageRuntime(nodes, agent2StartMs);
+  assert.equal(sameMsRes.isRunning, true);
+  assert.equal(sameMsRes.seconds, 60);
+  assert.equal(sameMsRes.priorActiveMs, 60000);
+  assert.equal(sameMsRes.lastStartMs, agent2StartMs);
+
+  // Minor clock skew (nowMs < lastEntry.timestamp)
+  const skewRes = RuntimeTracker.calculateStageRuntime(nodes, agent2StartMs - 500);
+  assert.equal(skewRes.isRunning, true);
+  assert.equal(skewRes.seconds, 60);
+  assert.equal(skewRes.priorActiveMs, 60000);
+  assert.equal(skewRes.lastStartMs, agent2StartMs);
+
+  // Verify tickTimers 2s later advances smoothly to 1m 2s instead of jumping to 11m 2s
+  const timerEl = {
+    attrs: {
+      'data-running-timer': '',
+      'data-start-ms': String(sameMsRes.lastStartMs),
+      'data-prior-ms': String(sameMsRes.priorActiveMs)
+    },
+    textContent: sameMsRes.formatted,
+    getAttribute(name) { return this.attrs[name]; }
+  };
+  const mockRoot = {
+    querySelectorAll(sel) {
+      return sel === '[data-running-timer]' ? [timerEl] : [];
+    }
+  };
+  RuntimeTracker.tickTimers(mockRoot, agent2StartMs + 2000);
+  assert.equal(timerEl.textContent, '1m 2s');
+});
+
+test('Issue #79 - formatHumanLogBody supports hyphenated and 3-segment unbackticked slugs and caps trailing in_progress duration on terminal frontmatterStatus', () => {
+  const unbacktickedLog = [
+    '- 2026-03-26T10:00:00.000Z: in_progress/part-2 - Drafting part 2',
+    '- 2026-03-26T10:00:30.000Z: stage01_setup/in_progress/step-3 - Running step 3',
+    '- 2026-03-26T10:01:00.000Z: stage01_setup/completed/final-v2 - Completed stage 1'
+  ].join('\n');
+
+  const html = RuntimeTracker.formatHumanLogBody(unbacktickedLog, Date.parse('2026-03-26T10:05:00.000Z'));
+  assert.match(html, /\[in_progress\/part-2\]/);
+  assert.match(html, /— Drafting part 2/);
+  assert.doesNotMatch(html, /\[in_progress\/part\]/);
+  assert.match(html, /\[stage01_setup\/in_progress\/step-3\]/);
+  assert.match(html, /— Running step 3/);
+  assert.match(html, /\[stage01_setup\/completed\/final-v2\]/);
+
+  // Trailing in_progress bullet when frontmatterStatus is terminal vs active/omitted
+  const trailingInProgressLog = [
+    '- 2026-03-26T10:00:00.000Z: `in_progress/step-1` - Step 1',
+    '- 2026-03-26T10:00:25.000Z: `waiting` - Paused',
+    '- 2026-03-26T10:01:00.000Z: `in_progress/step-2` - Step 2'
+  ].join('\n');
+  const oneHourLaterMs = Date.parse('2026-03-26T11:01:00.000Z');
+
+  // Omitted frontmatterStatus remains backwards-compatible (grows to nowMs: 1h 0m 0s)
+  const omittedStatusHtml = RuntimeTracker.formatHumanLogBody(trailingInProgressLog, oneHourLaterMs);
+  assert.match(omittedStatusHtml, /\(25s\)/);
+  assert.match(omittedStatusHtml, /\(1h 0m 0s\)/);
+
+  // Active frontmatterStatus grows trailing bullet to nowMs
+  const activeStatusHtml = RuntimeTracker.formatHumanLogBody(trailingInProgressLog, oneHourLaterMs, 'in_progress/step-2');
+  assert.match(activeStatusHtml, /\(1h 0m 0s\)/);
+
+  // Terminal frontmatterStatus ('completed', 'blocked') preserves closed (25s) interval but does NOT grow trailing bullet to nowMs
+  for (const terminalStatus of ['completed', 'blocked', 'failed', 'stage01_setup/completed']) {
+    const terminalHtml = RuntimeTracker.formatHumanLogBody(trailingInProgressLog, oneHourLaterMs, terminalStatus);
+    assert.match(terminalHtml, /\(25s\)/);
+    assert.doesNotMatch(terminalHtml, /\(1h 0m 0s\)/);
+  }
+});
+

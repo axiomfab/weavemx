@@ -3,7 +3,47 @@
   const THEME_STORAGE_KEY = 'weavemx-ui-theme';
   const VALID_THEMES = ['dark', 'light'];
   const containerStates = new WeakMap();
-  const mountedContainers = new Set();
+  class ConnectedContainerSet extends Set {
+    pruneDisconnected() {
+      for (const c of Array.from(super.values())) {
+        if (!c || c.isConnected === false) {
+          super.delete(c);
+        }
+      }
+    }
+    add(c) {
+      this.pruneDisconnected();
+      if (c && c.isConnected !== false) {
+        super.add(c);
+      }
+      return this;
+    }
+    forEach(callbackFn, thisArg) {
+      this.pruneDisconnected();
+      return super.forEach(callbackFn, thisArg);
+    }
+    values() {
+      this.pruneDisconnected();
+      return super.values();
+    }
+    keys() {
+      this.pruneDisconnected();
+      return super.keys();
+    }
+    entries() {
+      this.pruneDisconnected();
+      return super.entries();
+    }
+    [Symbol.iterator]() {
+      this.pruneDisconnected();
+      return super[Symbol.iterator]();
+    }
+    get size() {
+      this.pruneDisconnected();
+      return super.size;
+    }
+  }
+  const mountedContainers = new ConnectedContainerSet();
 
   /**
    * Escapes special HTML characters in a string or primitive value.
@@ -439,7 +479,14 @@
       state = { currentTheme: null };
       containerStates.set(container, state);
     }
-    mountedContainers.add(container);
+    for (const c of Array.from(mountedContainers)) {
+      if (!c || c.isConnected === false) {
+        mountedContainers.delete(c);
+      }
+    }
+    if (container.isConnected !== false) {
+      mountedContainers.add(container);
+    }
     state.onSelect = (typeof onSelectContext === 'function') ? onSelectContext : onSelectShow;
     state.onSync = onSync;
     state.onViewRawMarkdown = onViewRawMarkdown;
@@ -544,16 +591,38 @@
     }
 
     const sel = container.querySelector ? container.querySelector('#show-select') : null;
-    const norm = (p) => (p || '').replace(/\\/g, '/').toLowerCase();
-    const currentVal = norm(activePath || (sel ? sel.value : ''));
+    const normalizePath = (p) => {
+      const s = String(p || '').replace(/\\/g, '/');
+      return s.length > 1 ? s.replace(/\/+$/, '') : s;
+    };
+    const candidatePath = (activePath !== null && activePath !== undefined && activePath !== '')
+      ? activePath
+      : (options.activePath === null ? '' : (sel ? sel.value : ''));
+    const activeNorm = normalizePath(candidatePath);
+    const normalizedItems = availableItems.map(item => ({
+      item,
+      path: item && item.path ? normalizePath(item.path) : ''
+    }));
+    const matchedActive = activeNorm
+      ? (normalizedItems.find(entry => entry.path === activeNorm)
+        || normalizedItems.find(entry => entry.path.toLowerCase() === activeNorm.toLowerCase())
+        || null)
+      : null;
+    const fallbackEntry = normalizedItems.find(entry => Boolean(entry.item)) || null;
+    const effectiveEntry = matchedActive || fallbackEntry;
+    const effectiveActivePath = matchedActive
+      ? matchedActive.path
+      : (availableItems[0] ? normalizePath(availableItems[0].path) : (effectiveEntry ? effectiveEntry.path : ''));
+    const activeItem = effectiveEntry ? effectiveEntry.item : null;
 
     if (sel) {
       if (availableItems.length === 0) {
         sel.innerHTML = '<option value="">No shows in output/ (or runs/)</option>';
+        sel.value = '';
       } else {
         const hasWorktreeItems = availableItems.some(s => Boolean(s && (s.isWorktree || s.worktree)));
         if (!hasWorktreeItems) {
-          sel.innerHTML = availableItems.map(s => renderOptionHtml(s, currentVal, norm)).join('');
+          sel.innerHTML = availableItems.map(s => renderOptionHtml(s, effectiveActivePath, normalizePath)).join('');
         } else {
           const mainItems = [];
           const worktreeGroups = new Map();
@@ -568,19 +637,21 @@
           }
           const groupsHtml = [];
           if (mainItems.length > 0) {
-            groupsHtml.push(`<optgroup label="Main Workspace">${mainItems.map(s => renderOptionHtml(s, currentVal, norm)).join('')}</optgroup>`);
+            groupsHtml.push(`<optgroup label="Main Workspace">${mainItems.map(s => renderOptionHtml(s, effectiveActivePath, normalizePath)).join('')}</optgroup>`);
           }
           for (const [wtName, items] of worktreeGroups.entries()) {
-            groupsHtml.push(`<optgroup label="Worktree: ${escapeHtml(wtName)}">${items.map(s => renderOptionHtml(s, currentVal, norm)).join('')}</optgroup>`);
+            groupsHtml.push(`<optgroup label="Worktree: ${escapeHtml(wtName)}">${items.map(s => renderOptionHtml(s, effectiveActivePath, normalizePath)).join('')}</optgroup>`);
           }
           sel.innerHTML = groupsHtml.join('');
+        }
+        if (activeItem && activeItem.path !== undefined) {
+          sel.value = String(activeItem.path);
         }
       }
     }
 
     const badgeRoot = container.querySelector ? container.querySelector('#worktree-badge-root') : null;
     if (badgeRoot) {
-      const activeItem = availableItems.find(s => norm(s.path) === currentVal) || availableItems[0] || null;
       badgeRoot.innerHTML = buildWorktreeBadgeHtml(activeItem);
     }
   }

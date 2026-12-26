@@ -125,6 +125,7 @@ test('Multi-Platform Contracts (#24, #51) - Happy Path: Claude Code, Codex, and 
     if (harnessId === 'claude-code') {
       const stageOrch = rendered.find((f) => f.relativePath === '.claude/agents/stage_orchestrator.md');
       assert.ok(stageOrch);
+      assert.ok(stageOrch.requiredMcpTools.includes('weave_init'));
       const { frontmatter, body } = parseAdapterFrontmatter(stageOrch.content);
       assert.deepEqual(frontmatter.tools, [
         'Read',
@@ -136,6 +137,7 @@ test('Multi-Platform Contracts (#24, #51) - Happy Path: Claude Code, Codex, and 
       ]);
       assert.match(body, /Surgical Revision Resume \(`Task`\)/);
       assert.match(body, /resume: "<agentId>"/);
+      assert.doesNotMatch(body, /when UUID-formatted/);
     }
 
     if (harnessId === 'codex') {

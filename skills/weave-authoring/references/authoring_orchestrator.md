@@ -15,6 +15,10 @@ Because Antigravity blocks writing directly to `.agent/rules/`, write `orchestra
 > [!CAUTION]
 > 🔴 **IMPORTANT — MANUAL STEP REQUIRED TO ACTIVATE PIPELINE**
 > Move `orchestrator_trigger.md` into `.agent/rules/orchestrator_trigger.md`:
+> ```bash
+> mkdir -p .agent/rules && cp -f orchestrator_trigger.md .agent/rules/orchestrator_trigger.md
+> ```
+> *(Windows PowerShell)*:
 > ```powershell
 > New-Item -ItemType Directory -Force -Path .agent/rules | Out-Null; Copy-Item -Force orchestrator_trigger.md .agent/rules/orchestrator_trigger.md
 > ```

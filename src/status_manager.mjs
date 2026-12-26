@@ -3,7 +3,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { parseFrontmatter, serializeStatus, ALLOWED_FRONTMATTER_KEYS } from './frontmatter.mjs';
 import { discoverAgents, scanForAgents } from './agent_discovery.mjs';
-import { parseWeaveStatus, STAGE_DIR_REGEX, LIFECYCLE_STATES } from './status_grammar.mjs';
+import { parseWeaveStatus, STAGE_DIR_REGEX, LIFECYCLE_STATES, PROVISIONED_STATES } from './status_grammar.mjs';
 import {
   parseInputEntry,
   inferLookupRoots,
@@ -32,7 +32,8 @@ export {
   mirrorOutputFiles,
   parseWeaveStatus,
   STAGE_DIR_REGEX,
-  LIFECYCLE_STATES
+  LIFECYCLE_STATES,
+  PROVISIONED_STATES
 };
 
 const VALID_NODE_TYPES = ['agent', 'orchestrator'];

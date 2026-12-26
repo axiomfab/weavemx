@@ -148,7 +148,7 @@ export const AGENT_SPECS = Object.freeze([
   {
     name: 'stage_orchestrator',
     templateFile: 'agents/stage_orchestrator.md.tmpl',
-    requiredMcpTools: ['weave_update', 'weave_read', 'weave_discover_agents']
+    requiredMcpTools: ['weave_init', 'weave_update', 'weave_read', 'weave_discover_agents']
   }
 ]);
 
@@ -578,7 +578,7 @@ export function buildTemplateContext(config) {
 
     stageOrchProtocolAPost = isAgy
       ? `Immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`). Route intra-stage audit/handoff loops via \`${tools.resume}\` (max declared cycles, default 2) — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`), spawn a fresh \`${tools.subagent}\` instead of \`${tools.resume}\`, and persist the new \`${handle}\` via \`weave_update\`.`
-      : `Immediately persist \`${handle}\` (when UUID-formatted) via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`). Route intra-stage audit/handoff loops ${viaResume} (max declared cycles, default 2) — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`), spawn a fresh \`${tools.subagent}\` instead of resuming, and persist the new \`${handle}\` via \`weave_update\`.`;
+      : `Immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<dir>", "conversation_id": "<${handle}>"}\`). Route intra-stage audit/handoff loops ${viaResume} (max declared cycles, default 2) — **Reset Exception**: when the stage guide instructs to \`reset <agent>\` before re-running (e.g. fresh cold-eyes review round), call \`weave_init\` (\`{"dir": "<dir>", "reset": true}\`), spawn a fresh \`${tools.subagent}\` instead of resuming, and persist the new \`${handle}\` via \`weave_update\`.`;
 
     stageOrchIdlePreservation = tools.manageSubagents
       ? `Leave all child subagents **idle** (NEVER call \`${tools.manageSubagents}\` or \`kill\` any child session, preserving worker conversations for downstream surgical edits).`
@@ -586,7 +586,7 @@ export function buildTemplateContext(config) {
 
     stageOrchModeBDispatch = isAgy
       ? `Dispatch each child via \`${tools.subagent}\` (\`TypeName: "<child_type>"\`, \`Role: "<child_id>"\`, omit \`Model\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`), and route audit revisions via \`${tools.resume}\` (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\`).`
-      : `Dispatch each child via \`${tools.subagent}\` (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), persist \`${handle}\` (when UUID-formatted) via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`), and route audit revisions ${viaResume} (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\`).`;
+      : `Dispatch each child via \`${tools.subagent}\` (agent \`"<child_type>"\`, role \`"<child_id>"\`, pass \`Assigned Working Directory: <child_wd>/\`, \`Runtime Parameters:\` with \`context_slug\` + unit params, and local \`Required Output:\` if non-empty), immediately persist \`${handle}\` via \`weave_update\` (\`{"dir": "<child_wd>", "conversation_id": "<${handle}>"}\`), and route audit revisions ${viaResume} (max 2 cycles; if instructed to \`reset <child>\` for a fresh round, call \`weave_init({"dir": "<child_wd>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\`).`;
 
     stageOrchModeBIdle = tools.manageSubagents
       ? 'leave all children idle (never `kill`)'
@@ -610,7 +610,7 @@ export function buildTemplateContext(config) {
 
     orchProtocolABody = isAgy
       ? `Dispatch via \`${tools.subagent}\` using \`TypeName: "<filename_stem_of_instructions_file>"\` and \`Role: "<agent_id>"\` (omit \`Model\`; never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`). For revisions, resume via \`${tools.resume}\` unless \`## Execution\` instructs to \`reset <agent>\` for a fresh round — in which case call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`.`
-      : `Dispatch via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Persist \`${handle}\` (when UUID-formatted) via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`). For revisions, resume ${viaResume} unless \`## Execution\` instructs to \`reset <agent>\` for a fresh round — in which case call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`.`;
+      : `Dispatch via \`${tools.subagent}\` using agent \`"<filename_stem_of_instructions_file>"\` and role \`"<agent_id>"\` (never tell the worker to read its own \`instructions_file\`), passing \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` (including \`context_slug\`), and local-only \`Required Output:\` (omit if \`outputs\` is empty). Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`). For revisions, resume ${viaResume} unless \`## Execution\` instructs to \`reset <agent>\` for a fresh round — in which case call \`weave_init({"dir": "<dir>", "reset": true})\`, spawn a fresh \`${tools.subagent}\`, and persist the new \`${handle}\` via \`weave_update\`.`;
 
     orchProtocolBTail = tools.manageSubagents
       ? 'Wait for `CLUSTER_COMPLETED` and keep the cluster `stage_orchestrator` session idle (never `kill`).'
@@ -635,7 +635,7 @@ export function buildTemplateContext(config) {
         ].join('\n')
       : [
           `1. Dispatch via \`${tools.subagent}\` (agent \`"<stem_of_instructions_file>"\`, role \`"<agent_id>"\`, pass \`Assigned Working Directory: <dir>/\`, \`Runtime Parameters:\` with \`context_slug\`, and local-only \`Required Output:\` if \`outputs\` is non-empty).`,
-          `2. Persist \`${handle}\` (when UUID-formatted) via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`).`
+          `2. Immediately persist \`${handle}\` via \`weave_update\`: \`{"dir": "<dir>", "conversation_id": "<${handle}>"}\` (omit \`status\`).`
         ].join('\n');
 
     execRefProtocolBItem1 = isAgy
@@ -813,6 +813,10 @@ export function buildTemplateContext(config) {
         '> [!CAUTION]',
         '> 🔴 **IMPORTANT — MANUAL STEP REQUIRED TO ACTIVATE PIPELINE**',
         '> Move `orchestrator_trigger.md` into `.agent/rules/orchestrator_trigger.md`:',
+        '> ```bash',
+        '> mkdir -p .agent/rules && cp -f orchestrator_trigger.md .agent/rules/orchestrator_trigger.md',
+        '> ```',
+        '> *(Windows PowerShell)*:',
         '> ```powershell',
         '> New-Item -ItemType Directory -Force -Path .agent/rules | Out-Null; Copy-Item -Force orchestrator_trigger.md .agent/rules/orchestrator_trigger.md',
         '> ```',

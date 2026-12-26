@@ -16,7 +16,7 @@
     "write": "write_to_file",
     "writeAlt": "write_file",
     "shell": "run_command",
-    "shellNote": " (already inside PowerShell—never wrap in `powershell -Command \"...\"`)",
+    "shellNote": " (runs directly inside the host shell—never wrap in nested `bash -c \"...\"` or `powershell -Command \"...\"`)",
     "subagent": "invoke_subagent",
     "resume": "send_message",
     "manageSubagents": "manage_subagents"

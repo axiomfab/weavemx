@@ -16,15 +16,20 @@ export function checkAgentInputs(agentDir, inputs, workspaceRoot, showDir) {
   }
   if (!Array.isArray(inputs)) return [];
 
-  const { contextDir, workspaceRoot: inferredRoot } = inferLookupRoots(agentDir);
-  const effectiveWs = workspaceRoot || inferredRoot;
+  const resolvedAgentDir = path.resolve(agentDir);
+  const { contextDir, workspaceRoot: inferredRoot } = path.isAbsolute(agentDir)
+    ? inferLookupRoots(resolvedAgentDir)
+    : { contextDir: null, workspaceRoot: null };
+  const effectiveWs = workspaceRoot ? path.resolve(workspaceRoot) : inferredRoot;
   const effectiveContext = (showDir && effectiveWs)
     ? (path.isAbsolute(showDir)
-        ? showDir
+        ? path.resolve(showDir)
         : (fs.existsSync(path.join(effectiveWs, 'runs', showDir))
             ? path.join(effectiveWs, 'runs', showDir)
             : path.join(effectiveWs, 'output', showDir)))
     : contextDir;
+  const allowedRoots = [effectiveWs, effectiveContext, resolvedAgentDir].filter(Boolean);
+  const isAllowedInput = (candidatePath) => allowedRoots.some(root => isPathWithinRoot(candidatePath, root, false));
 
   return inputs.map(rawInput => {
     if (typeof rawInput !== 'string') {
@@ -32,12 +37,12 @@ export function checkAgentInputs(agentDir, inputs, workspaceRoot, showDir) {
     }
     const { rawPath } = parseInputEntry(rawInput);
     const substitutedPath = substitutePathVariables(rawPath, {
-      agentDir,
+      agentDir: resolvedAgentDir,
       contextDir: effectiveContext,
       workspaceRoot: effectiveWs
     });
     const isWildcard = substitutedPath.includes('*');
-    const matches = expandPathPattern(agentDir, substitutedPath);
+    const matches = expandPathPattern(resolvedAgentDir, substitutedPath).filter(isAllowedInput);
     const matchCount = matches.length;
 
     return {
@@ -258,16 +263,25 @@ export function resolveAgentOutputs(dir, rawOutputs, workspaceRoot, showDir, sta
     return { deliverableContent: null, outputItems: [] };
   }
 
-  const showFullPath = (showDir && workspaceRoot)
+  const resolvedAgentDir = path.resolve(dir);
+  const inferredRoots = path.isAbsolute(dir)
+    ? inferLookupRoots(resolvedAgentDir)
+    : { contextDir: null, workspaceRoot: null };
+  const effectiveWs = workspaceRoot ? path.resolve(workspaceRoot) : inferredRoots.workspaceRoot;
+
+  const showFullPath = (showDir && effectiveWs)
     ? ((path.isAbsolute(showDir) && fs.existsSync(showDir))
-        ? showDir
-        : (fs.existsSync(path.join(workspaceRoot, 'runs', showDir))
-            ? path.join(workspaceRoot, 'runs', showDir)
-            : path.join(workspaceRoot, 'output', showDir)))
-    : null;
+        ? path.resolve(showDir)
+        : (fs.existsSync(path.join(effectiveWs, 'runs', showDir))
+            ? path.join(effectiveWs, 'runs', showDir)
+            : path.join(effectiveWs, 'output', showDir)))
+    : inferredRoots.contextDir;
+
+  const allowedRoots = [effectiveWs, showFullPath, inferredRoots.contextDir, resolvedAgentDir].filter(Boolean);
+  const isAllowedOutput = (candidatePath) => allowedRoots.some(root => isPathWithinRoot(candidatePath, root, false));
 
   const candidateRoots = [
-    dir,
+    resolvedAgentDir,
     (stageName && showFullPath) ? path.join(showFullPath, stageName) : null,
     showFullPath
   ].filter(Boolean);
@@ -278,9 +292,10 @@ export function resolveAgentOutputs(dir, rawOutputs, workspaceRoot, showDir, sta
     const pat = parsedOut.name || parsedOut.rawPath;
     if (pat.includes('*')) {
       let matchedFiles = [];
-      let matchedRoot = dir;
+      let matchedRoot = resolvedAgentDir;
       for (const root of candidateRoots) {
         const matches = expandPathPattern(root, pat).filter(f => {
+          if (!isAllowedOutput(f)) return false;
           try { return fs.statSync(f).isFile(); } catch { return false; }
         });
         if (matches.length > 0) {
@@ -309,7 +324,8 @@ export function resolveAgentOutputs(dir, rawOutputs, workspaceRoot, showDir, sta
       let foundContent = null;
       let foundPath = null;
       for (const root of candidateRoots) {
-        const cand = path.isAbsolute(pat) ? pat : path.join(root, pat);
+        const cand = path.isAbsolute(pat) ? path.resolve(pat) : path.resolve(root, pat);
+        if (!isAllowedOutput(cand)) continue;
         if (fs.existsSync(cand)) {
           foundContent = readSingleOutputFile(cand, pat);
           if (foundContent !== null) {

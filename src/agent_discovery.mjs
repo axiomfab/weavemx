@@ -44,10 +44,13 @@ export function readFrontmatterChunk(filePath, maxBytes = 262144) {
       text += decoder.write(buf.subarray(0, bytesRead));
 
       const clean = text.replace(/^\uFEFF/, '').trimStart();
-      if (!clean.startsWith('---')) {
+      if (clean.length >= 3 && !clean.startsWith('---')) {
         break;
       }
-      if (/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.test(clean)) {
+      const closePattern = bytesRead < toRead
+        ? /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*(?:\r?\n|$)/
+        : /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*\r?\n/;
+      if (closePattern.test(clean)) {
         break;
       }
     }

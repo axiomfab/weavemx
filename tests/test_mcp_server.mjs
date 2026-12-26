@@ -1030,3 +1030,139 @@ test('MCP JSON-RPC 2.0 Notifications, Array Guard, Dynamic Version & Symlink Ent
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('MCP Security Guards (Issue #58): weave_read restricts mirror_to to orchestrator manifests and rejects symlinked/colliding mirror targets', () => {
+  const tmp = createTempDir();
+  const runDir = path.join(tmp, 'runs', 'show_58');
+  const stageDir = path.join(runDir, 'stage01_editorial');
+  const agentDir = path.join(stageDir, 'agents', 'writer');
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  try {
+    // Initialize orchestrator and worker agent manifests via MCP
+    captureResponse({
+      jsonrpc: '2.0',
+      id: 5801,
+      method: 'tools/call',
+      params: {
+        name: 'weave_init',
+        arguments: { dir: runDir, type: 'orchestrator', status: 'stage01_editorial/in_progress' }
+      }
+    });
+    captureResponse({
+      jsonrpc: '2.0',
+      id: 5802,
+      method: 'tools/call',
+      params: {
+        name: 'weave_init',
+        arguments: { dir: agentDir, type: 'agent', status: 'initialized', outputs: ['draft.md'] }
+      }
+    });
+    fs.writeFileSync(path.join(agentDir, 'draft.md'), '# Agent Payload', 'utf-8');
+    captureResponse({
+      jsonrpc: '2.0',
+      id: 5803,
+      method: 'tools/call',
+      params: {
+        name: 'weave_update',
+        arguments: { dir: agentDir, status: 'completed', outputs: ['draft.md'], progress: 'Done' }
+      }
+    });
+
+    // 1. Worker subagent calling weave_read with mirror_to on type: "agent" manifest is rejected
+    const hostEscapeTarget = path.join(tmp, 'escaped_via_weave_read.md');
+    const agentMirrorRes = captureResponse({
+      jsonrpc: '2.0',
+      id: 5804,
+      method: 'tools/call',
+      params: {
+        name: 'weave_read',
+        arguments: {
+          dir: agentDir,
+          mirror_to: hostEscapeTarget
+        }
+      }
+    });
+    assert.equal(agentMirrorRes.result.isError, true);
+    assert.match(
+      agentMirrorRes.result.content[0].text,
+      /CRITICAL: mirror_to in weave_read is restricted to orchestrator manifests \(type: "orchestrator"\)\./
+    );
+    assert.equal(fs.existsSync(hostEscapeTarget), false);
+
+    // 2. Orchestrator manifest mirror_to succeeds on valid destination, rejects symlink destination & basename collision
+    fs.mkdirSync(path.join(runDir, 'sub_a'), { recursive: true });
+    fs.mkdirSync(path.join(runDir, 'sub_b'), { recursive: true });
+    fs.writeFileSync(path.join(runDir, 'sub_a', '01_draft.md'), '# Sub A', 'utf-8');
+    fs.writeFileSync(path.join(runDir, 'sub_b', '01_draft.md'), '# Sub B', 'utf-8');
+    captureResponse({
+      jsonrpc: '2.0',
+      id: 5805,
+      method: 'tools/call',
+      params: {
+        name: 'weave_update',
+        arguments: {
+          dir: runDir,
+          type: 'orchestrator',
+          status: 'stage01_editorial/awaiting_review',
+          outputs: ['sub_a/01_draft.md'],
+          progress: 'Ready'
+        }
+      }
+    });
+
+    const validMirror = path.join(tmp, 'review_ok', '01_draft.md');
+    const okReadRes = captureResponse({
+      jsonrpc: '2.0',
+      id: 5806,
+      method: 'tools/call',
+      params: {
+        name: 'weave_read',
+        arguments: { dir: runDir, mirror_to: validMirror }
+      }
+    });
+    assert.equal(okReadRes.result.isError, undefined, okReadRes.result.content[0].text);
+    assert.equal(fs.readFileSync(validMirror, 'utf-8'), '# Sub A');
+
+    // Symlinked mirror_to destination is rejected
+    const protectedHostFile = path.join(tmp, 'protected_host.md');
+    fs.writeFileSync(protectedHostFile, 'DO_NOT_OVERWRITE', 'utf-8');
+    const symDest = path.join(tmp, 'sym_mirror.md');
+    fs.symlinkSync(protectedHostFile, symDest);
+
+    const symReadRes = captureResponse({
+      jsonrpc: '2.0',
+      id: 5807,
+      method: 'tools/call',
+      params: {
+        name: 'weave_read',
+        arguments: { dir: runDir, mirror_to: symDest }
+      }
+    });
+    assert.equal(symReadRes.result.isError, true);
+    assert.match(symReadRes.result.content[0].text, /CRITICAL: Refusing to mirror output to symlinked destination path/);
+    assert.equal(fs.readFileSync(protectedHostFile, 'utf-8'), 'DO_NOT_OVERWRITE');
+
+    // Basename collision in directory mirror_to is rejected
+    const collisionUpdRes = captureResponse({
+      jsonrpc: '2.0',
+      id: 5808,
+      method: 'tools/call',
+      params: {
+        name: 'weave_update',
+        arguments: {
+          dir: runDir,
+          type: 'orchestrator',
+          status: 'stage01_editorial/awaiting_review',
+          outputs: ['sub_*/01_draft.md'],
+          progress: 'Colliding wildcards',
+          mirror_to: path.join(tmp, 'collision_out') + path.sep
+        }
+      }
+    });
+    assert.equal(collisionUpdRes.result.isError, true);
+    assert.match(collisionUpdRes.result.content[0].text, /CRITICAL: Output mirror collision/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

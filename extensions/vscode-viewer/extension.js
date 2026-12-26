@@ -118,12 +118,35 @@ function inferContextAndWorkspace(documentFsPath, vscodeWorkspaceRoot, inferLook
   let contextDir = inferredContextDir || docDir;
   let workspaceRoot = inferredWsRoot || (vscodeWorkspaceRoot ? path.resolve(vscodeWorkspaceRoot) : path.dirname(docDir));
 
-  // Promote `.solony/worktrees/<wt>` root to canonical parent workspace so getAllShowDirs lists both main and worktree runs
+  // Promote worktree roots (`.solony/worktrees/<wt>`, `.worktrees/<wt>`, `.claude/worktrees/<wt>`, or `.git` gitfile)
+  // to canonical parent workspace so getAllShowDirs lists both main and worktree runs
   if (inferredWsRoot) {
+    let promotedRoot = null;
     const normalizedWs = inferredWsRoot.replace(/\\/g, '/');
-    const wtMatch = normalizedWs.match(/^(.+)\/\.solony\/worktrees\/[^/]+$/);
+    const wtMatch = normalizedWs.match(/^(.+)\/(?:\.solony\/worktrees|\.claude\/worktrees|\.worktrees|worktrees)\/[^/]+$/);
     if (wtMatch && wtMatch[1]) {
-      workspaceRoot = path.resolve(wtMatch[1]);
+      promotedRoot = path.resolve(wtMatch[1]);
+    } else {
+      const dotGit = path.join(inferredWsRoot, '.git');
+      try {
+        if (fs.existsSync(dotGit) && fs.statSync(dotGit).isFile()) {
+          const gitFileText = fs.readFileSync(dotGit, 'utf8').trim();
+          const m = gitFileText.match(/^gitdir:\s*(.+)$/im);
+          if (m && m[1]) {
+            const resolvedGitDir = path.resolve(inferredWsRoot, m[1].trim()).replace(/\\/g, '/');
+            const gitWtMatch = resolvedGitDir.match(/^(.+)\/\.git\/worktrees\/[^/]+$/);
+            if (gitWtMatch && gitWtMatch[1] && fs.existsSync(gitWtMatch[1])) {
+              promotedRoot = path.resolve(gitWtMatch[1]);
+            }
+          }
+        }
+      } catch {
+        promotedRoot = null;
+      }
+    }
+
+    if (promotedRoot) {
+      workspaceRoot = promotedRoot;
     } else if (vscodeWorkspaceRoot) {
       const resolvedVsWs = path.resolve(vscodeWorkspaceRoot);
       const normVs = process.platform === 'win32' ? resolvedVsWs.toLowerCase() : resolvedVsWs;
@@ -355,7 +378,6 @@ function renderWebviewHtml(opts) {
   const headerBarJsUri = toUri(path.join(panelRoot, 'trackers', 'header_bar.js'));
   const runtimeTrackerJsUri = toUri(path.join(panelRoot, 'trackers', 'runtime_tracker.js'));
   const agentPanelJsUri = toUri(path.join(panelRoot, 'trackers', 'agent_panel.js'));
-  const stagePanelJsUri = toUri(path.join(panelRoot, 'trackers', 'stage_panel.js'));
   const appJsUri = toUri(path.join(panelRoot, 'app.js'));
 
   const bootJson = serializeForInlineScript({
@@ -395,7 +417,6 @@ function renderWebviewHtml(opts) {
   <script nonce="${nonce}" src="${headerBarJsUri}"></script>
   <script nonce="${nonce}" src="${runtimeTrackerJsUri}"></script>
   <script nonce="${nonce}" src="${agentPanelJsUri}"></script>
-  <script nonce="${nonce}" src="${stagePanelJsUri}"></script>
   <script nonce="${nonce}" src="${appJsUri}"></script>
 </body>
 </html>`;

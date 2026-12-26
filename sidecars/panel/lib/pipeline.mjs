@@ -181,7 +181,7 @@ function scanContextParentDir(targetDir, worktreeInfo = { isWorktree: false, wor
     })
     .map(d => {
       const fullPath = join(targetDir, d.name).replace(/\\/g, '/');
-      const dirLabel = `${baseName}\\${d.name}`;
+      const dirLabel = `${baseName}/${d.name}`;
       return {
         id: d.name,
         name: d.name,
@@ -199,22 +199,54 @@ export function getAllContextDirs(workspaceDir) {
   if (!workspaceDir || typeof workspaceDir !== 'string') {
     throw new Error('CRITICAL: Workspace directory is required and must be a string');
   }
+  const normalizeRootKey = (p) => {
+    const resolved = resolvePath(p);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
   const mainWtInfo = detectWorktreeInfo(workspaceDir, null);
   const candidateRoots = [{ root: workspaceDir, worktreeInfo: mainWtInfo }];
-  const worktreesRoot = join(workspaceDir, '.solony', 'worktrees');
-  if (existsSync(worktreesRoot)) {
+  const seenRoots = new Set([normalizeRootKey(workspaceDir)]);
+
+  const addWorktreeCandidate = (wtPath, fallbackName) => {
+    if (!wtPath || !existsSync(wtPath)) return;
+    const key = normalizeRootKey(wtPath);
+    if (seenRoots.has(key)) return;
+    seenRoots.add(key);
+    candidateRoots.push({
+      root: wtPath,
+      worktreeInfo: detectWorktreeInfo(wtPath, fallbackName)
+    });
+  };
+
+  for (const relParts of [['.solony', 'worktrees'], ['.worktrees'], ['.claude', 'worktrees'], ['worktrees']]) {
+    const worktreesRoot = join(workspaceDir, ...relParts);
+    if (!existsSync(worktreesRoot)) continue;
     try {
       for (const wt of readdirSync(worktreesRoot, { withFileTypes: true })) {
         if (isDirOrLinkedDir(worktreesRoot, wt)) {
-          const wtPath = join(worktreesRoot, wt.name);
-          candidateRoots.push({
-            root: wtPath,
-            worktreeInfo: detectWorktreeInfo(wtPath, wt.name)
-          });
+          addWorktreeCandidate(join(worktreesRoot, wt.name), wt.name);
         }
       }
     } catch {
       // ignore unreadable worktrees container
+    }
+  }
+
+  const gitWorktreesMeta = join(workspaceDir, '.git', 'worktrees');
+  if (existsSync(gitWorktreesMeta)) {
+    try {
+      for (const wtMeta of readdirSync(gitWorktreesMeta, { withFileTypes: true })) {
+        if (!wtMeta.isDirectory()) continue;
+        const gitdirFile = join(gitWorktreesMeta, wtMeta.name, 'gitdir');
+        if (!existsSync(gitdirFile)) continue;
+        const rawTarget = readFileSync(gitdirFile, 'utf8').trim();
+        if (!rawTarget) continue;
+        const resolvedDotGit = resolvePath(join(gitWorktreesMeta, wtMeta.name), rawTarget);
+        const wtRoot = basename(resolvedDotGit) === '.git' ? dirname(resolvedDotGit) : resolvedDotGit;
+        addWorktreeCandidate(wtRoot, wtMeta.name);
+      }
+    } catch {
+      // ignore unreadable .git/worktrees metadata
     }
   }
 

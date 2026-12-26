@@ -691,8 +691,12 @@ test('VSIX Packager (#23) - builds standalone weavemx-viewer.vsix and runs self-
     assert.equal(entries.has('extension/extension.js'), true);
     assert.equal(entries.has('extension/sidecars/panel/lib/pipeline.mjs'), true);
     assert.equal(entries.has('extension/src/path_resolver.mjs'), true);
-    // Must not bundle sidecar_sdk server entrypoint
+    // Must not bundle sidecar_sdk server entrypoint or unused/deprecated panel shims
     assert.equal(entries.has('extension/sidecars/panel/main.mjs'), false);
+    assert.equal(entries.has('extension/sidecars/panel/index.html'), false);
+    assert.equal(entries.has('extension/sidecars/panel/trackers/stage_panel.js'), false);
+    assert.equal(entries.has('extension/sidecars/panel/trackers/concept_tracker.js'), false);
+    assert.equal(entries.has('extension/sidecars/panel/trackers/generic_tracker.js'), false);
 
     const manifestXml = entries.get('extension.vsixmanifest').toString('utf8');
     assert.match(manifestXml, /Id="weavemx-viewer"/);

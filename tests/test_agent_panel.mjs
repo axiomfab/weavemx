@@ -1452,3 +1452,54 @@ test('External Workspace & Worktree Media Previews (Issue #34): propagates works
   assert.equal(capturedRenderData.workspaceUri, wsUri);
   assert.equal(capturedRenderData.contextDir, ctxDir);
 });
+
+test("Media Cache-Busting & Multi-Output Special Filenames (Issue #50) - appends v=<mtimeMs> and renders '&' / \"'\" filenames without double-escaping", () => {
+  const container = { innerHTML: '', querySelectorAll: () => [] };
+  const specialImgName = "rock & roll's cover.png";
+  const specialAudioName = "q&a_clip'01.mp3";
+  const mockData = {
+    stages: [{
+      num: 1,
+      name: 'Media',
+      agents: {
+        media_agent: {
+          id: 'media_agent',
+          frontmatter: { status: 'completed', outputs: [specialImgName, specialAudioName] },
+          outputItems: [
+            {
+              name: specialImgName,
+              content: `[Media/Binary file: ${specialImgName} • 12 KB]`,
+              exists: true,
+              mediaType: 'image',
+              filePath: `/ws/runs/show/${specialImgName}`,
+              mtimeMs: 1700000001234.56
+            },
+            {
+              name: specialAudioName,
+              content: `[Media/Binary file: ${specialAudioName} • 48 KB]`,
+              exists: true,
+              mediaType: 'audio',
+              filePath: `/ws/runs/show/${specialAudioName}`,
+              webviewUri: 'https://file+.vscode-resource.vscode-cdn.net/ws/runs/show/qa.mp3',
+              mtimeMs: 1700000005678.9
+            }
+          ]
+        }
+      }
+    }]
+  };
+
+  expandedCards.add('card_s1_media_agent');
+  cardViewModes.set('card_s1_media_agent', 'deliverable');
+  render(container, mockData);
+
+  // Cache-buster v=<mtimeMs> appended on both /api/media and webviewUri
+  assert.match(container.innerHTML, /v=1700000001234/);
+  assert.match(container.innerHTML, /https:\/\/file\+\.vscode-resource\.vscode-cdn\.net\/ws\/runs\/show\/qa\.mp3\?v=1700000005678/);
+  // Special characters '&' and "'" escaped exactly once (never &amp;amp; or &amp;#039;)
+  assert.doesNotMatch(container.innerHTML, /&amp;amp;|&amp;#039;/);
+  assert.match(container.innerHTML, /alt="rock &amp; roll&#039;s cover\.png"/);
+
+  expandedCards.clear();
+  cardViewModes.clear();
+});

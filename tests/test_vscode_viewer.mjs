@@ -568,8 +568,9 @@ test('WeaveCustomEditorProvider (#23) - end-to-end FileSystemWatcher live update
     assert.match(panel.webview.html, /webview_tailwind\.css/);
     assert.doesNotMatch(panel.webview.html, /gstatic\.com/);
     assert.doesNotMatch(panel.webview.html, /\/preload\.js/);
-    assert.equal(mockHost.watchers.length, 1);
+    assert.equal(mockHost.watchers.length, 2);
     assert.equal(mockHost.watchers[0].pattern.pattern, '**/weave.md');
+    assert.equal(mockHost.watchers[1].pattern.pattern, '{runs,output}/**');
 
     // Webview 'ready' receives full pipeline payload including main + worktree runs & media webviewUri
     await sendFromWebview({ type: 'ready', contextDir: null });
@@ -581,13 +582,19 @@ test('WeaveCustomEditorProvider (#23) - end-to-end FileSystemWatcher live update
     assert.ok(illusStage);
     const illusItem = illusStage.nodes[0].outputItems[0];
     assert.match(illusItem.webviewUri, /^https:\/\/file\+\.vscode-resource\.vscode-cdn\.net\//);
+    assert.ok(typeof illusItem.mtimeMs === 'number' && illusItem.mtimeMs > 0);
 
-    // Live FileSystemWatcher change on **/weave.md pushes updated state automatically
+    // Live FileSystemWatcher change on **/weave.md and {runs,output}/** pushes updated state automatically
     fs.writeFileSync(rootWeave1, '---\ntype: "orchestrator"\nstatus: "stage01_editorial/awaiting_review"\n---\n', 'utf8');
     mockHost.watchers[0].fireChange(doc.uri);
     await new Promise((r) => setTimeout(r, 15));
     const afterWatchPayload = postedMessages[postedMessages.length - 1].payload;
     assert.equal(afterWatchPayload.stages[1].status, 'awaiting_review');
+
+    const countBeforeDelivEdit = postedMessages.length;
+    mockHost.watchers[1].fireChange(mockHost.vscodeApi.Uri.file(path.join(run1, '01_draft.md')));
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(postedMessages.length > countBeforeDelivEdit, 'Deliverable watcher must push updated pipeline payload');
 
     // Switching run via selectContext updates payload to run2
     await sendFromWebview({ type: 'selectContext', contextDir: run2 });

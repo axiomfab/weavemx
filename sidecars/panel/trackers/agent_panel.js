@@ -176,14 +176,30 @@
         ? mediaContext.showDir.trim()
         : (readQueryParam('contextDir') || readQueryParam('showDir')));
     const directUri = (typeof webviewUri === 'string' && webviewUri.trim()) ? webviewUri.trim() : null;
+    const rawMtime = mediaContext?.mtimeMs;
+    const mtimeParam = (typeof rawMtime === 'number' && Number.isFinite(rawMtime) && rawMtime > 0)
+      ? Math.trunc(rawMtime)
+      : null;
     const queryParts = [`path=${encodeURIComponent(target)}`];
     if (wsUri) queryParts.push(`workspaceUri=${encodeURIComponent(wsUri)}`);
     if (ctxDir) queryParts.push(`contextDir=${encodeURIComponent(ctxDir)}`);
     if (tokVal) queryParts.push(`token=${encodeURIComponent(tokVal)}`);
-    const src = directUri || `/api/media?${queryParts.join('&')}`;
+    if (mtimeParam !== null) queryParts.push(`v=${mtimeParam}`);
+    const resolvedDirectUri = (directUri && mtimeParam !== null)
+      ? `${directUri}${directUri.includes('?') ? '&' : '?'}v=${mtimeParam}`
+      : directUri;
+    const src = resolvedDirectUri || `/api/media?${queryParts.join('&')}`;
     if (mediaType === 'image') return `<img src="${escapeHtml(src)}" alt="${escapeHtml(name)}" data-media-preview="image" data-media-src="${escapeHtml(src)}" class="my-1.5 max-w-full max-h-80 rounded object-contain block" loading="lazy" />`;
     if (mediaType === 'audio') return `<audio controls preload="metadata" src="${escapeHtml(src)}" data-media-preview="audio" data-media-src="${escapeHtml(src)}" class="my-1.5 w-full h-9 block"></audio>`;
     return `<video controls preload="metadata" src="${escapeHtml(src)}" data-media-preview="video" data-media-src="${escapeHtml(src)}" class="my-1.5 w-full max-h-80 rounded bg-black block"></video>`;
+  }
+
+  function buildItemMediaContext(mediaContext, item) {
+    const mtimeMs = item?.mtimeMs;
+    if (typeof mtimeMs === 'number' && Number.isFinite(mtimeMs) && mtimeMs > 0) {
+      return { ...(mediaContext || {}), mtimeMs };
+    }
+    return mediaContext;
   }
 
   function formatDeliverableHtml(agentData, delivLabel, outs, mediaContext = null) {
@@ -194,20 +210,44 @@
     const hasText = rawDeliv != null && rawDeliv.trim() !== '';
     const hasExistingItem = outputItems.some(it => it && it.exists);
     if (!hasText && !hasExistingItem) return rawDeliv === '' ? 'Deliverable is empty.' : `Deliverable (${escapeHtml(delivLabel)}) has not been generated yet.`;
-    if (outs.length === 1) {
+    if (outs.length === 1 && outputItems.length <= 1) {
       const singleName = outs[0], item = itemMap.get(singleName) || outputItems[0] || null;
       const mType = (item && item.exists === false) ? null : detectMediaType(singleName, item?.mediaType);
-      const preview = mType ? renderMediaPreviewHtml(singleName, mType, item?.filePath || singleName, item?.webviewUri || null, mediaContext) : '';
+      const itemCtx = buildItemMediaContext(mediaContext, item);
+      const preview = mType ? renderMediaPreviewHtml(singleName, mType, item?.filePath || singleName, item?.webviewUri || null, itemCtx) : '';
       const escapedText = hasText ? escapeHtml(rawDeliv) : '';
       return preview ? (escapedText ? `${preview}\n${escapedText}` : preview) : escapedText;
     }
-    const baseText = hasText ? rawDeliv : outputItems.map(it => `── ${it.name} ──\n${it.exists ? (it.content || '') : `Output (${it.name}) has not been generated yet.`}`).join('\n\n');
-    return escapeHtml(baseText).replace(/^── (?:\uD83D\uDCC4 )?(.+?) ──$/gm, (_, escapedName) => {
-      const item = itemMap.get(escapedName);
-      const mType = (item && item.exists === false) ? null : detectMediaType(escapedName, item?.mediaType);
-      const preview = mType ? `\n${renderMediaPreviewHtml(escapedName, mType, item?.filePath || escapedName, item?.webviewUri || null, mediaContext)}` : '';
-      return `<span class="inline-flex items-center gap-1.5 text-slate-300 font-bold">── ${ICON_FILE} ${escapedName} ──</span>${preview}`;
-    });
+    if (outputItems.length > 0) {
+      return outputItems.map(it => {
+        const rawName = String(it?.name || '');
+        const escapedName = escapeHtml(rawName);
+        const mType = (it && it.exists === false) ? null : detectMediaType(rawName, it?.mediaType);
+        const itemCtx = buildItemMediaContext(mediaContext, it);
+        const preview = mType ? `\n${renderMediaPreviewHtml(rawName, mType, it?.filePath || rawName, it?.webviewUri || null, itemCtx)}` : '';
+        const bodyText = (it?.exists && typeof it.content === 'string' && it.content.trim() !== '')
+          ? it.content
+          : (it?.exists ? 'Output file is empty.' : `Output (${rawName}) has not been generated yet.`);
+        return `<span class="inline-flex items-center gap-1.5 text-slate-300 font-bold">── ${ICON_FILE} ${escapedName} ──</span>${preview}\n${escapeHtml(bodyText)}`;
+      }).join('\n\n');
+    }
+    const baseText = hasText ? rawDeliv : '';
+    const headerRegex = /^── (?:\uD83D\uDCC4 )?(.+?) ──$/gm;
+    let outHtml = '';
+    let lastIdx = 0;
+    let m;
+    while ((m = headerRegex.exec(baseText)) !== null) {
+      outHtml += escapeHtml(baseText.slice(lastIdx, m.index));
+      const rawName = m[1];
+      const item = itemMap.get(rawName);
+      const mType = (item && item.exists === false) ? null : detectMediaType(rawName, item?.mediaType);
+      const itemCtx = buildItemMediaContext(mediaContext, item);
+      const preview = mType ? `\n${renderMediaPreviewHtml(rawName, mType, item?.filePath || rawName, item?.webviewUri || null, itemCtx)}` : '';
+      outHtml += `<span class="inline-flex items-center gap-1.5 text-slate-300 font-bold">── ${ICON_FILE} ${escapeHtml(rawName)} ──</span>${preview}`;
+      lastIdx = m.index + m[0].length;
+    }
+    outHtml += escapeHtml(baseText.slice(lastIdx));
+    return outHtml;
   }
 
   function renderAgentCard(cardId, title, ...args) {

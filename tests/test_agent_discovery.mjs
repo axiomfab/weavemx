@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { discoverAgents, readFirst1KB } from '../src/agent_discovery.mjs';
+import { discoverAgents, readFirst1KB, readFrontmatterChunk } from '../src/agent_discovery.mjs';
+import { parseFrontmatter, serializeStatus } from '../src/frontmatter.mjs';
 import { weaveInit, weaveVerify, weaveRead } from '../src/status_manager.mjs';
 
 function createTempDir() {
@@ -245,4 +246,174 @@ test('discoverAgents, weaveVerify & batch weaveRead (Issue #48) - derive consist
   );
 
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('parseFrontmatter (Issue #71) - preserves body across empty frontmatter + horizontal rules, ignores 4-dash lines, and accepts trailing spaces/tabs on ---', () => {
+  // 1. Empty frontmatter round-trip must not eat markdown body up to a later --- horizontal rule
+  const mdBody = '# Title\n\n---\n\nFooter';
+  const serializedEmpty = serializeStatus({}, mdBody);
+  assert.equal(serializedEmpty, '---\n---\n\n# Title\n\n---\n\nFooter\n');
+  const roundTripped = parseFrontmatter(serializedEmpty);
+  assert.deepEqual(roundTripped.frontmatter, {});
+  assert.equal(roundTripped.body.trim(), mdBody);
+
+  // CRLF empty frontmatter with horizontal rule in body and empty frontmatter at EOF
+  const crlfParsed = parseFrontmatter('---\r\n---\r\n\r\n# Heading\r\n\r\n---\r\n\r\nAfter HR\r\n');
+  assert.deepEqual(crlfParsed.frontmatter, {});
+  assert.equal(crlfParsed.body.trim(), '# Heading\r\n\r\n---\r\n\r\nAfter HR');
+  assert.deepEqual(parseFrontmatter('---  \n--- \t'), { frontmatter: {}, body: '' });
+
+  // 2. 4+ dashes (----) or ---foo inside frontmatter never prematurely closes frontmatter; trailing spaces/tabs on --- are accepted
+  const withFourDashesAndSpaces = [
+    '---   \t ',
+    'type: "agent"',
+    '# ---- section divider ----',
+    '----',
+    '---not_a_delimiter',
+    'status: "completed"',
+    '---  \t',
+    '# Body Heading',
+    '',
+    '---',
+    '',
+    'Body Footer'
+  ].join('\n');
+  const parsed = parseFrontmatter(withFourDashesAndSpaces);
+  assert.equal(parsed.frontmatter.type, 'agent');
+  assert.equal(parsed.frontmatter.status, 'completed');
+  assert.equal(parsed.body, '# Body Heading\n\n---\n\nBody Footer');
+});
+
+test('parseFrontmatter (Issue #71) - parses bare empty scalars as null while keeping [] and multi-line lists as arrays, and parses inline flow arrays', () => {
+  const raw = [
+    '---',
+    'type: "agent"',
+    'status: "initialized"',
+    'instructions_file:',
+    'inputs: []',
+    'outputs:',
+    '  # primary deliverable',
+    '  - "draft.md"',
+    '  - "notes.md"',
+    'conversation_id:',
+    'updated_at: "2026-12-26T10:00:00.000Z"',
+    'trailing_empty:',
+    '---',
+    'Log body'
+  ].join('\n');
+
+  const { frontmatter, body } = parseFrontmatter(raw);
+  assert.equal(frontmatter.type, 'agent');
+  assert.equal(frontmatter.status, 'initialized');
+  assert.equal(frontmatter.instructions_file, null);
+  assert.deepEqual(frontmatter.inputs, []);
+  assert.deepEqual(frontmatter.outputs, ['draft.md', 'notes.md']);
+  assert.equal(frontmatter.conversation_id, null);
+  assert.equal(frontmatter.updated_at, '2026-12-26T10:00:00.000Z');
+  assert.equal(frontmatter.trailing_empty, null);
+  assert.equal(body, 'Log body');
+
+  // Bare key followed immediately by 4-dash non-list line finalizes to null (not a ['-'] list)
+  const bareBeforeFourDashes = parseFrontmatter('---\nconversation_id:\n----\nstatus: "initialized"\n---\n');
+  assert.equal(bareBeforeFourDashes.frontmatter.conversation_id, null);
+  assert.equal(bareBeforeFourDashes.frontmatter.status, 'initialized');
+
+  // Inline YAML flow arrays: double-quoted JSON style, single-quoted YAML style, unquoted items, and commas inside quotes
+  const flowDoc = [
+    '---',
+    'type: "agent"',
+    'status: "initialized"',
+    'inputs: ["a.md", "b.md"]',
+    "outputs: ['out.md']",
+    '---'
+  ].join('\n');
+  const parsedFlow = parseFrontmatter(flowDoc);
+  assert.deepEqual(parsedFlow.frontmatter.inputs, ['a.md', 'b.md']);
+  assert.deepEqual(parsedFlow.frontmatter.outputs, ['out.md']);
+
+  const complexFlow = parseFrontmatter([
+    '---',
+    "inputs: [../writer/draft.md, \"aliased,1.md\", 'single''s,2.md']",
+    'outputs: [   ]',
+    '---'
+  ].join('\n'));
+  assert.deepEqual(complexFlow.frontmatter.inputs, [
+    '../writer/draft.md',
+    'aliased,1.md',
+    "single's,2.md"
+  ]);
+  assert.deepEqual(complexFlow.frontmatter.outputs, []);
+});
+
+test('readFrontmatterChunk & discoverAgents (Issue #71) - handles 4096-byte chunk boundary ending on \\n--- (prefix of \\n----), leading whitespace >4KB, and trailing spaces on ---', () => {
+  const root = createTempDir();
+  try {
+    const stageDir = path.join(root, 'stage01_boundary');
+    const agentDir = path.join(stageDir, 'agents', 'boundary_worker');
+    fs.mkdirSync(agentDir, { recursive: true });
+    const statusPath = path.join(agentDir, 'weave.md');
+
+    // Construct frontmatter so bytes 0..4095 end with exact "\n---" while byte 4096 is "-" ("\n----\n")
+    const headerPrefix = [
+      '---   ',
+      'type: "agent"',
+      'instructions_file: ".agent/agents/boundary.md"',
+      'conversation_id:',
+      'inputs: ["../a/one.md", "../b/two.md"]'
+    ].join('\n') + '\n';
+
+    const prefixBytes = Buffer.byteLength(headerPrefix, 'utf8');
+    // Comment line before "\n---": "# " + padding so headerPrefix + commentLine + "\n---" === 4096 bytes
+    const padLen = 4096 - prefixBytes - 2 - 4;
+    assert.ok(padLen > 10);
+    const commentLine = `# ${'x'.repeat(padLen)}`;
+    const firstChunkExact = `${headerPrefix}${commentLine}\n---`;
+    assert.equal(
+      Buffer.byteLength(firstChunkExact, 'utf8'),
+      4096,
+      'First 4096 bytes must end right on "\\n---" before the 4th dash at byte 4096'
+    );
+
+    const restOfFile = [
+      '-', // byte 4096 completes "\n----\n"
+      'status: "initialized"',
+      "outputs: ['final.md']",
+      '---   \t',
+      '',
+      '# Status Log',
+      'B'.repeat(10000)
+    ].join('\n');
+
+    fs.writeFileSync(statusPath, firstChunkExact + restOfFile, 'utf8');
+
+    const chunk = readFrontmatterChunk(statusPath);
+    // Must have read past 4096 to capture status/outputs, while still stopping at the second 4KB chunk (not reading all 14KB)
+    assert.ok(Buffer.byteLength(chunk, 'utf8') > 4096);
+    assert.ok(Buffer.byteLength(chunk, 'utf8') <= 8192);
+
+    const parsed = parseFrontmatter(chunk);
+    assert.equal(parsed.frontmatter.status, 'initialized');
+    assert.equal(parsed.frontmatter.conversation_id, null);
+    assert.deepEqual(parsed.frontmatter.inputs, ['../a/one.md', '../b/two.md']);
+    assert.deepEqual(parsed.frontmatter.outputs, ['final.md']);
+
+    const discovered = discoverAgents(stageDir, 'initialized');
+    assert.equal(discovered.total_matching, 1);
+    assert.equal(discovered.agents[0].agent_id, 'boundary_worker');
+    assert.equal(discovered.agents[0].conversation_id, null);
+    assert.deepEqual(discovered.agents[0].inputs, ['../a/one.md', '../b/two.md']);
+    assert.deepEqual(discovered.agents[0].outputs, ['final.md']);
+
+    // Leading whitespace across the 4096-byte boundary (clean.length === 1 after trimStart on chunk 1) must not abort early
+    const wsFile = path.join(root, 'leading_ws.md');
+    fs.writeFileSync(
+      wsFile,
+      `${' '.repeat(4095)}---\ntype: "agent"\nstatus: "completed"\n---\nBody`,
+      'utf8'
+    );
+    const wsChunk = readFrontmatterChunk(wsFile);
+    assert.equal(parseFrontmatter(wsChunk).frontmatter.status, 'completed');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

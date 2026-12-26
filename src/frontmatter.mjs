@@ -16,7 +16,77 @@ const FORBIDDEN_FRONTMATTER_KEYS = new Set(['__proto__', 'constructor', 'prototy
 const SAFE_FRONTMATTER_KEY_REGEX = /^[A-Za-z0-9_-]+$/;
 
 /**
- * Unquotes a scalar YAML string value.
+ * Parses an inline YAML flow sequence (`[...]` -> `string[]`), falling back to the raw string
+ * if a quote inside the brackets is unclosed.
+ * @param {string} val
+ * @returns {string[] | string}
+ */
+function parseFlowArray(val) {
+  const inner = val.slice(1, -1).trim();
+  if (inner === '') return [];
+
+  try {
+    const parsed = JSON.parse(val);
+    if (Array.isArray(parsed)) {
+      return parsed.map((item) => String(item));
+    }
+  } catch {
+    // Fall through to quote-aware YAML flow-sequence tokenizer (single quotes / unquoted items)
+  }
+
+  const items = [];
+  let current = '';
+  let quote = null;
+
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote === '"') {
+      current += ch;
+      if (ch === '\\' && i + 1 < inner.length) {
+        current += inner[++i];
+      } else if (ch === '"') {
+        quote = null;
+      }
+      continue;
+    }
+    if (quote === "'") {
+      current += ch;
+      if (ch === "'" && inner[i + 1] === "'") {
+        current += inner[++i];
+      } else if (ch === "'") {
+        quote = null;
+      }
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && current.trim() === '') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ',') {
+      const token = current.trim();
+      if (token !== '') {
+        items.push(String(parseScalarValue(token)));
+      }
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+
+  if (quote !== null) {
+    return val;
+  }
+
+  const tail = current.trim();
+  if (tail !== '') {
+    items.push(String(parseScalarValue(tail)));
+  }
+  return items;
+}
+
+/**
+ * Unquotes a scalar YAML string value (or inline `[...]` flow sequence).
  * @param {string} raw 
  * @returns {unknown}
  */
@@ -35,7 +105,7 @@ function parseScalarValue(raw) {
   if (val === 'true') return true;
   if (val === 'false') return false;
   if (val === 'null' || val === '~') return null;
-  if (val === '[]') return [];
+  if (val.startsWith('[') && val.endsWith(']')) return parseFlowArray(val);
   if (val !== '' && !Number.isNaN(Number(val))) return Number(val);
   return val;
 }
@@ -50,24 +120,37 @@ export function parseFrontmatter(content) {
     throw new TypeError('CRITICAL: Content must be a string to parse frontmatter.');
   }
   const clean = content.replace(/^\uFEFF/, '').trimStart();
-  const match = clean.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  const match = clean.match(/^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n([\s\S]*)|$)/);
   if (!match) {
     return { frontmatter: {}, body: clean };
   }
+  const yamlBlock = match[1] ?? '';
+  const body = match[2] ?? '';
   const frontmatter = {};
   let currentListKey = null;
 
-  for (const line of match[1].split(/\r?\n/)) {
+  function finalizePendingListKey() {
+    if (
+      currentListKey !== null &&
+      Array.isArray(frontmatter[currentListKey]) &&
+      frontmatter[currentListKey].length === 0
+    ) {
+      frontmatter[currentListKey] = null;
+    }
+    currentListKey = null;
+  }
+
+  for (const line of yamlBlock.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
 
-    if (currentListKey && trimmed.startsWith('-')) {
+    if (currentListKey && /^-(?:[ \t]|$)/.test(trimmed)) {
       const itemRaw = trimmed.slice(1).trim();
       frontmatter[currentListKey].push(String(parseScalarValue(itemRaw)));
       continue;
     }
 
-    currentListKey = null;
+    finalizePendingListKey();
     const colonIdx = trimmed.indexOf(':');
     if (colonIdx === -1) continue;
     const key = trimmed.slice(0, colonIdx).trim();
@@ -83,7 +166,9 @@ export function parseFrontmatter(content) {
       frontmatter[key] = parseScalarValue(rawVal);
     }
   }
-  return { frontmatter, body: match[2] || '' };
+
+  finalizePendingListKey();
+  return { frontmatter, body };
 }
 
 /**

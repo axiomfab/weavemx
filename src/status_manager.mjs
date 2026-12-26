@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { parseFrontmatter, serializeStatus, ALLOWED_FRONTMATTER_KEYS } from './frontmatter.mjs';
 import { discoverAgents, scanForAgents } from './agent_discovery.mjs';
 import { parseWeaveStatus, STAGE_DIR_REGEX, LIFECYCLE_STATES } from './status_grammar.mjs';
@@ -618,7 +619,7 @@ function readFirst2KB(filePath) {
   try {
     const buffer = Buffer.alloc(2048);
     const bytesRead = fs.readSync(fd, buffer, 0, 2048, 0);
-    return buffer.toString('utf-8', 0, bytesRead);
+    return new StringDecoder('utf8').write(buffer.subarray(0, bytesRead));
   } finally {
     fs.closeSync(fd);
   }

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { discoverAgents, readFirst1KB } from '../src/agent_discovery.mjs';
-import { weaveInit } from '../src/status_manager.mjs';
+import { weaveInit, weaveVerify, weaveRead } from '../src/status_manager.mjs';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-discovery-test-'));
@@ -206,6 +206,43 @@ test('discoverAgents (Issue #46) - Happy Path: discovers multi-input agents whos
   const slice = readFirst1KB(utf8File);
   assert.equal(slice.includes('\uFFFD'), false);
   assert.equal(slice.length, 1023);
+
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('discoverAgents, weaveVerify & batch weaveRead (Issue #48) - derive consistent unique relative POSIX agent_id for nested agents without collision', () => {
+  const root = createTempDir();
+  const stageDir = path.join(root, 'stage03_writing');
+  const writer1Dir = path.join(stageDir, 'agents', 'act_01', 'seg_01', 'writer');
+  const writer2Dir = path.join(stageDir, 'agents', 'act_01', 'seg_02', 'writer');
+
+  weaveInit(writer1Dir, 'agent', 'initialized', '.agent/agents/writer.md');
+  weaveInit(writer2Dir, 'agent', 'initialized', '.agent/agents/writer.md');
+
+  const discovered = discoverAgents(stageDir, 'initialized');
+  assert.equal(discovered.total_matching, 2);
+  assert.deepEqual(
+    discovered.agents.map(a => a.agent_id),
+    ['act_01/seg_01/writer', 'act_01/seg_02/writer']
+  );
+
+  // Also works when discovering a subtree directly under agents/
+  const subDiscovered = discoverAgents(path.join(stageDir, 'agents', 'act_01', 'seg_02'), 'initialized');
+  assert.equal(subDiscovered.total_matching, 1);
+  assert.equal(subDiscovered.agents[0].agent_id, 'act_01/seg_02/writer');
+
+  // weaveVerify returns the same nested agent_id and accepts both basename and nested role expectations
+  const verify1 = weaveVerify(writer1Dir, 'writer');
+  assert.equal(verify1.agent_id, 'act_01/seg_01/writer');
+  const verify2 = weaveVerify(writer2Dir, 'act_01/seg_02/writer');
+  assert.equal(verify2.agent_id, 'act_01/seg_02/writer');
+
+  // Batch weaveRead returns identical agent_id values
+  const batchRead = weaveRead([writer1Dir, writer2Dir]);
+  assert.deepEqual(
+    batchRead.agents.map(a => a.agent_id),
+    ['act_01/seg_01/writer', 'act_01/seg_02/writer']
+  );
 
   fs.rmSync(root, { recursive: true, force: true });
 });

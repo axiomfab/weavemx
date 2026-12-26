@@ -20,7 +20,7 @@ All status lifecycle operations use `call_mcp_tool` with `ServerName: "weavemx_w
 
 * **Strict CWD Writes**: Write all scratch notes, intermediate files, and outputs strictly inside your assigned working directory (`.`). Never write to parent, sibling, or root directories.
 * **Authorized Input Reads (`inputs`) & Zero Binary/Code Scans**: Read only text files inside your working directory OR paths explicitly listed in your `weave.md` `inputs` (verified and returned by `weave_verify`). Never run directory scans (`dir`, `ls`, `Get-ChildItem`), repo searches, or read unassigned files (`src/`, `tests/`, `mcp_config.json`, `README.md`), and never call `view_file` on binary media (`*.png`, `*.jpg`, `*.mp3`, `*.mp4`) to check existence.
-* **Direct Shell Execution (Zero Wrapper Scripts)**: Never write temporary Python/helper scripts to wrap CLI tools. Run CLI commands directly via `run_command` (already inside PowerShell—never wrap in `powershell -Command "..."`).
+* **Direct Shell Execution (Zero Wrapper Scripts)**: Never write temporary Python/helper scripts to wrap CLI tools. Run CLI commands directly via `run_command` (runs directly inside the host shell—never wrap in nested `bash -c "..."` or `powershell -Command "..."`).
 * **Parallel Tool Batching**: Emit independent tool calls (`view_file`, `write_to_file`, `run_command`, `call_mcp_tool`) in a **single parallel turn**.
 * **Immediate Fail Fast (Zero Debugging)**: On any non-zero exit code, tool error, or unexpected status, **HALT immediately in the next turn** via `weave_update` (`{"dir": "<abs_wd>", "status": "blocked/<reason>", "progress": "<error>"}`). Never debug tool internals.
 

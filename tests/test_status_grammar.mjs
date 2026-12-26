@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseWeaveStatus, LIFECYCLE_STATES, STAGE_DIR_REGEX } from '../src/status_grammar.mjs';
+import { parseWeaveStatus, LIFECYCLE_STATES, PROVISIONED_STATES, STAGE_DIR_REGEX } from '../src/status_grammar.mjs';
 
 test('parseWeaveStatus - Happy Path: parses [<stage>/]<state>[/<detail>] across agent, staged and stageless forms', () => {
+  assert.deepEqual(PROVISIONED_STATES, ['initialized', ...LIFECYCLE_STATES]);
+  assert.equal(LIFECYCLE_STATES.includes('initialized'), false);
   assert.deepEqual(parseWeaveStatus('completed'), { stage: null, state: 'completed', detail: null });
   assert.deepEqual(parseWeaveStatus('in_progress/01_research'), { stage: null, state: 'in_progress', detail: '01_research' });
   assert.deepEqual(parseWeaveStatus('stage01_setup/in_progress'), { stage: 'stage01_setup', state: 'in_progress', detail: null });

@@ -18,6 +18,12 @@ export const LIFECYCLE_STATES = Object.freeze([
   'completed'
 ]);
 
+/** Complete set of valid persisted states including `initialized` (set exclusively by `weave_init`). */
+export const PROVISIONED_STATES = Object.freeze([
+  'initialized',
+  ...LIFECYCLE_STATES
+]);
+
 /** Canonical stage directory / stage segment pattern (`stage01_setup`). Capture groups: 1 = number, 2 = slug. */
 export const STAGE_DIR_REGEX = /^stage(\d{2})_(.+)$/i;
 

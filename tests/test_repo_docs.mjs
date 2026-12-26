@@ -261,3 +261,36 @@ test('KidsWiki Illustrator & Aliased Input Guidance (Issue #52) - uses built-in 
   assert.match(weaveAgentSkill, /Inputs Are Not Copied into CWD/);
   assert.match(weaveAgentSkill, /Resolved paths/);
 });
+
+test('Repository Hygiene (Issue #57) - relocates docs-ascii.md to .agents/rules/, moves UI working docs into docs/ui-mocks/, and deduplicates .gitignore', () => {
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'docs-ascii.md')), false, 'Misplaced root docs-ascii.md must be removed');
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'ui-inventory.md')), false, 'Root ui-inventory.md must be moved to docs/ui-mocks/');
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'ui-mockups.md')), false, 'Root ui-mockups.md must be moved to docs/ui-mocks/');
+
+  const rulePath = path.join(REPO_ROOT, '.agents', 'rules', 'docs-ascii.md');
+  assert.equal(fs.existsSync(rulePath), true, '.agents/rules/docs-ascii.md must exist');
+  const ruleContent = fs.readFileSync(rulePath, 'utf8');
+  assert.match(ruleContent, /trigger:\s*glob/);
+  assert.doesNotMatch(ruleContent, /"\*\*\/\*\.md"/);
+
+  for (const docName of ['ui-inventory.md', 'ui-mockups.md']) {
+    const docPath = path.join(REPO_ROOT, 'docs', 'ui-mocks', docName);
+    assert.equal(fs.existsSync(docPath), true, `docs/ui-mocks/${docName} must exist`);
+    const docText = fs.readFileSync(docPath, 'utf8');
+    const outsideCode = docText.replace(/(`{3,})[\s\S]*?\1/g, '').replace(/`[^`\n]+`/g, '');
+    const linkRegex = /\[[^\]]*\]\(([^)]+)\)/g;
+    let m;
+    while ((m = linkRegex.exec(outsideCode)) !== null) {
+      const target = m[1].trim();
+      if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) continue;
+      const resolved = path.resolve(path.dirname(docPath), target.split('#')[0]);
+      assert.equal(fs.existsSync(resolved), true, `Broken relative link '${target}' in docs/ui-mocks/${docName}`);
+    }
+  }
+
+  const gitignoreLines = fs.readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8')
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => l && !l.startsWith('#'));
+  assert.equal(new Set(gitignoreLines).size, gitignoreLines.length, '.gitignore must not contain duplicate entries');
+});

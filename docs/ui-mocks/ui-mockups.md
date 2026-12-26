@@ -1,8 +1,8 @@
-# WeaveMX Sidecar UI Mockups (`ui-mockups.md`)
+# WeaveMX Sidecar UI Mockups (`docs/ui-mocks/ui-mockups.md`)
 
 > **Scope — Minor Styling & Host Theme Inheritance Only (Zero Functional Changes):**
-> All mockups below are **actual browser screenshots** of [docs/ui-mocks/mockups.html](docs/ui-mocks/mockups.html), built from the **exact DOM output of `sidecars/panel/*.js`**. Layout, controls, interactions, and information hierarchy remain identical to [ui-inventory.md](ui-inventory.md) — changing **only** CSS host variable bindings, removing neon dot glows / solid-orange `.vivid-pulse` flashing, harmonizing light/dark contrast, and replacing the 3 residual Unicode symbols with `12x12` SVG icons per [DESIGN.md](DESIGN.md).
-> **Interactive HTML Preview:** Open [docs/ui-mocks/mockups.html](docs/ui-mocks/mockups.html) to switch live between **Option A**, **Option B**, and 4 Antigravity host presets (**Onyx Dark**, **Onyx Light**, **Catppuccin Mocha**, **Solarized Light**).
+> All mockups below are **actual browser screenshots** of [mockups.html](./mockups.html), built from the **exact DOM output of `sidecars/panel/*.js`**. Layout, controls, interactions, and information hierarchy remain identical to [ui-inventory.md](./ui-inventory.md) — changing **only** CSS host variable bindings, removing neon dot glows / solid-orange `.vivid-pulse` flashing, harmonizing light/dark contrast, and replacing the 3 residual Unicode symbols with `12x12` SVG icons per [DESIGN.md](../../DESIGN.md).
+> **Interactive HTML Preview:** Open [mockups.html](./mockups.html) to switch live between **Option A**, **Option B**, and 4 Antigravity host presets (**Onyx Dark**, **Onyx Light**, **Catppuccin Mocha**, **Solarized Light**).
 
 ---
 
@@ -13,13 +13,13 @@ Preserves the exact geometry of the current WeaveMX UI (`10px` card radius, `6px
 - Replaces `.vivid-pulse`'s blinding solid-orange blink with a restrained amber translucent badge matching `completed` / `awaiting review` / `waiting` / `blocked`, and replaces `.stage-dot-*` `10px–14px` neon `box-shadow`s with clean flat fills + a calm `3px` ring on active stages.
 
 ### Option A — Onyx Dark (Main View + Header Variants, 6 Stepper States & Deliverable Drawer)
-![Option A — Onyx Dark](docs/ui-mocks/option-a-dark.png)
+![Option A — Onyx Dark](./option-a-dark.png)
 
 ### Option A — Onyx Dark (Nested Group, All Badges, Frontmatter/Log Drawer, `StagePanel` & Empty State)
-![Option A — Onyx Dark Details](docs/ui-mocks/option-a-dark-details.png)
+![Option A — Onyx Dark Details](./option-a-dark-details.png)
 
 ### Option A — Onyx Light
-![Option A — Onyx Light](docs/ui-mocks/option-a-light.png)
+![Option A — Onyx Light](./option-a-light.png)
 
 ---
 
@@ -30,10 +30,10 @@ Identical DOM, layout, and functionality as Option A — differing **only** in m
 - Uses `9999px` pill border-radius on `#show-select`, `#sync-btn`, `#worktree-badge`, `.weave-deliverable-chip`, and `.weave-badge`.
 
 ### Option B — Onyx Dark
-![Option B — Onyx Dark](docs/ui-mocks/option-b-dark.png)
+![Option B — Onyx Dark](./option-b-dark.png)
 
 ### Option B — Onyx Light
-![Option B — Onyx Light](docs/ui-mocks/option-b-light.png)
+![Option B — Onyx Light](./option-b-light.png)
 
 ---
 

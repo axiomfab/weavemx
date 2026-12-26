@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
@@ -117,7 +117,12 @@ app.api('/api/tracker/concept', (data) => {
     join(showDir, '02_concept', '02_concept.md')
   ];
   for (const candidate of conceptCandidates) {
-    if (existsSync(candidate)) {
+    if (
+      isPathWithinRoot(candidate, showDir, false) &&
+      isPathWithinRoot(candidate, effectiveWs, false) &&
+      existsSync(candidate) &&
+      statSync(candidate).isFile()
+    ) {
       conceptFileContent = readFileSync(candidate, 'utf8');
       break;
     }

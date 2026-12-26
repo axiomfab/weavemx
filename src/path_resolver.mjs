@@ -115,22 +115,69 @@ export function isPathWithinRoot(candidatePath, rootDir, allowEqual = true) {
   if (fs.existsSync(resolvedRoot)) {
     try {
       const realRoot = fs.realpathSync(resolvedRoot);
-      let cur = resolvedCandidate;
-      const tail = [];
-      while (!fs.existsSync(cur)) {
-        const parent = path.dirname(cur);
-        if (parent === cur) break;
-        tail.unshift(path.basename(cur));
-        cur = parent;
+      const rawRel = path.relative(resolvedRoot, resolvedCandidate);
+      const segments = rawRel ? rawRel.split(/[\\/]+/).filter(Boolean) : [];
+      let current = realRoot;
+      let currentExists = true;
+      let hops = 0;
+      const MAX_SYMLINK_HOPS = 32;
+
+      while (segments.length > 0) {
+        const seg = segments.shift();
+        if (!seg || seg === '.') continue;
+        if (seg === '..') {
+          if (!currentExists) return false;
+          current = path.dirname(current);
+          continue;
+        }
+
+        const nextPath = path.join(current, seg);
+        if (!currentExists) {
+          current = nextPath;
+          continue;
+        }
+
+        const st = fs.lstatSync(nextPath, { throwIfNoEntry: false });
+        if (!st) {
+          current = nextPath;
+          currentExists = false;
+          continue;
+        }
+
+        if (st.isSymbolicLink()) {
+          hops += 1;
+          if (hops > MAX_SYMLINK_HOPS) {
+            return false;
+          }
+          const rawLink = fs.readlinkSync(nextPath).replace(/^\\\\\?\\/, '');
+          if (!rawLink) {
+            return false;
+          }
+          if (path.isAbsolute(rawLink)) {
+            const parsedLink = path.parse(rawLink);
+            const linkRoot = (parsedLink.root === '\\' || parsedLink.root === '/')
+              ? path.parse(current).root
+              : parsedLink.root;
+            current = fs.realpathSync(linkRoot);
+            currentExists = true;
+            const linkSegs = rawLink.slice(parsedLink.root.length).split(/[\\/]+/).filter(Boolean);
+            segments.unshift(...linkSegs);
+          } else {
+            const linkSegs = rawLink.split(/[\\/]+/).filter(Boolean);
+            segments.unshift(...linkSegs);
+          }
+          continue;
+        }
+
+        if (!st.isDirectory() && segments.length > 0) {
+          return false;
+        }
+        current = nextPath;
       }
-      if (fs.existsSync(cur)) {
-        const realCandidate = tail.length > 0
-          ? path.join(fs.realpathSync(cur), ...tail)
-          : fs.realpathSync(cur);
-        const realRel = path.relative(normalizeCase(realRoot), normalizeCase(realCandidate));
-        if (realRel === '') return allowEqual;
-        if (realRel.startsWith('..') || path.isAbsolute(realRel)) return false;
-      }
+
+      const realRel = path.relative(normalizeCase(realRoot), normalizeCase(current));
+      if (realRel === '') return allowEqual;
+      if (realRel.startsWith('..') || path.isAbsolute(realRel)) return false;
     } catch {
       return false;
     }

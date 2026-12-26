@@ -1090,6 +1090,10 @@ export function weaveRead(targetDir, expectedOutputs = undefined, expectedStatus
     : null;
   const updatedAt = frontmatter.updated_at ? String(frontmatter.updated_at) : null;
 
+  if (options.mirrorTo !== undefined && type !== 'orchestrator') {
+    throw new Error('CRITICAL: mirror_to in weave_read is restricted to orchestrator manifests (type: "orchestrator").');
+  }
+
   if (expectedStatus !== undefined && expectedStatus !== null) {
     if (typeof expectedStatus !== 'string' || !expectedStatus) {
       throw new TypeError('CRITICAL: Expected status must be a non-empty string.');

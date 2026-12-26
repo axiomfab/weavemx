@@ -528,7 +528,14 @@ export function mirrorOutputFiles(sourcePaths, mirrorTo) {
   }
 
   const endsWithSep = trimmedTarget.endsWith('/') || trimmedTarget.endsWith('\\');
+  const cleanRawTarget = trimmedTarget.replace(/[\\/]+$/, '') || trimmedTarget;
   const absMirror = path.resolve(trimmedTarget);
+  if (
+    fs.lstatSync(cleanRawTarget, { throwIfNoEntry: false })?.isSymbolicLink() ||
+    fs.lstatSync(absMirror, { throwIfNoEntry: false })?.isSymbolicLink()
+  ) {
+    throw new Error(`CRITICAL: Refusing to mirror output to symlinked destination path: ${absMirror}`);
+  }
   const existsAsDir = fs.existsSync(absMirror) && fs.statSync(absMirror).isDirectory();
   const isTargetDir = endsWithSep || existsAsDir;
 
@@ -538,13 +545,27 @@ export function mirrorOutputFiles(sourcePaths, mirrorTo) {
 
   const mirrored = [];
   if (isTargetDir) {
-    fs.mkdirSync(absMirror, { recursive: true });
+    const seenDestinations = new Map();
+    const copyPlan = [];
     for (const src of sourcePaths) {
       if (typeof src !== 'string' || !fs.existsSync(src)) {
         throw new Error(`CRITICAL: Source output file does not exist on disk: ${src}`);
       }
       const dest = path.join(absMirror, path.basename(src));
-      if (path.resolve(src) !== path.resolve(dest)) {
+      if (fs.lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error(`CRITICAL: Refusing to mirror output to symlinked destination path: ${dest}`);
+      }
+      const resolvedDest = path.resolve(dest);
+      const resolvedSrc = path.resolve(src);
+      if (seenDestinations.has(resolvedDest) && seenDestinations.get(resolvedDest) !== resolvedSrc) {
+        throw new Error(`CRITICAL: Output mirror collision: multiple source files ('${seenDestinations.get(resolvedDest)}' and '${resolvedSrc}') map to the same destination path '${dest}'.`);
+      }
+      seenDestinations.set(resolvedDest, resolvedSrc);
+      copyPlan.push({ src, dest, resolvedSrc, resolvedDest });
+    }
+    fs.mkdirSync(absMirror, { recursive: true });
+    for (const { src, dest, resolvedSrc, resolvedDest } of copyPlan) {
+      if (resolvedSrc !== resolvedDest) {
         if (fs.statSync(src).isDirectory()) {
           fs.cpSync(src, dest, { recursive: true, force: true });
         } else {

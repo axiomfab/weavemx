@@ -1261,3 +1261,62 @@ test('YAML Frontmatter Escaping & weaveInit Validation (Issue #47) - round-trips
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('weaveRead Sandbox Guard (Issue #58) - restricts mirrorTo strictly to orchestrator manifests while preserving orchestrator mirrorTo', () => {
+  const tmp = createTempDir();
+  const runDir = path.join(tmp, 'runs', 'show_58');
+  const stageDir = path.join(runDir, 'stage01_setup');
+  const agentDir = path.join(stageDir, 'agents', 'writer');
+  const legacyAgentDir = path.join(stageDir, 'agents', 'legacy_writer');
+  const outsideTarget = path.join(tmp, 'outside_host_target.md');
+
+  try {
+    // 1. Agent manifest (type: "agent") rejects mirrorTo (positional and object overloads) with zero side effects
+    fs.mkdirSync(stageDir, { recursive: true });
+    statusInit(runDir, 'orchestrator', 'stage01_setup/in_progress');
+    statusInit(agentDir, 'agent', 'initialized', '.agent/agents/writer.md', null, ['draft.md: ${RUN_DIR}/01_draft.md']);
+    fs.writeFileSync(path.join(agentDir, 'draft.md'), '# Worker Draft', 'utf-8');
+
+    assert.throws(
+      () => statusRead(agentDir, undefined, undefined, { mirrorTo: outsideTarget }),
+      /CRITICAL: mirror_to in weave_read is restricted to orchestrator manifests \(type: "orchestrator"\)\./
+    );
+    assert.throws(
+      () => statusRead(agentDir, 'draft.md', 'initialized', { mirrorTo: outsideTarget }),
+      /CRITICAL: mirror_to in weave_read is restricted to orchestrator manifests \(type: "orchestrator"\)\./
+    );
+    assert.throws(
+      () => statusRead({ dir: agentDir, mirror_to: outsideTarget }),
+      /CRITICAL: mirror_to in weave_read is restricted to orchestrator manifests \(type: "orchestrator"\)\./
+    );
+    assert.equal(fs.existsSync(outsideTarget), false);
+    // Rejected weave_read with mirrorTo must not promote local outputs as a side effect
+    assert.equal(fs.existsSync(path.join(runDir, '01_draft.md')), false);
+
+    // 2. Legacy weave.md without `type` field defaults to 'agent' and also rejects mirrorTo
+    fs.mkdirSync(legacyAgentDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyAgentDir, 'legacy.md'), '# Legacy', 'utf-8');
+    fs.writeFileSync(
+      path.join(legacyAgentDir, 'weave.md'),
+      '---\nstatus: "completed"\noutputs:\n  - "legacy.md"\n---\n',
+      'utf-8'
+    );
+    assert.throws(
+      () => statusRead(legacyAgentDir, undefined, undefined, { mirrorTo: outsideTarget }),
+      /CRITICAL: mirror_to in weave_read is restricted to orchestrator manifests \(type: "orchestrator"\)\./
+    );
+    assert.equal(fs.existsSync(outsideTarget), false);
+
+    // 3. Orchestrator manifest (type: "orchestrator") continues to support mirrorTo
+    statusUpdate(agentDir, 'completed', 'Finished draft', 'draft.md');
+    statusUpdate(runDir, 'stage01_setup/awaiting_review', 'Stage ready for review', '01_draft.md', { type: 'orchestrator' });
+
+    const orchestratorMirrorDest = path.join(tmp, 'orchestrator_review', '01_draft_copy.md');
+    const readRes = statusRead(runDir, '01_draft.md', 'stage01_setup/awaiting_review', { mirrorTo: orchestratorMirrorDest });
+    assert.equal(readRes.type, 'orchestrator');
+    assert.deepEqual(readRes.mirrored_files, [path.resolve(orchestratorMirrorDest)]);
+    assert.equal(fs.readFileSync(orchestratorMirrorDest, 'utf-8'), '# Worker Draft');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

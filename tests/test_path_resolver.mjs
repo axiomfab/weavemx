@@ -324,3 +324,83 @@ test('Path Resolver Edge Cases (Issue #49) - inferLookupRoots handles POSIX root
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('mirrorOutputFiles Security & Collision Guards (Issue #58) - rejects symlinked file/directory destinations and colliding basenames', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-issue58-mirror-'));
+  const subA = path.join(tmp, 'sub_a');
+  const subB = path.join(tmp, 'sub_b');
+  const protectedDir = path.join(tmp, 'protected_dir');
+  fs.mkdirSync(subA, { recursive: true });
+  fs.mkdirSync(subB, { recursive: true });
+  fs.mkdirSync(protectedDir, { recursive: true });
+
+  const srcA = path.join(subA, 'clip.mp3');
+  const srcB = path.join(subB, 'clip.mp3');
+  const srcUnique = path.join(subA, 'intro.mp3');
+  const protectedFile = path.join(protectedDir, 'sensitive.txt');
+  fs.writeFileSync(srcA, 'AUDIO_A', 'utf-8');
+  fs.writeFileSync(srcB, 'AUDIO_B', 'utf-8');
+  fs.writeFileSync(srcUnique, 'INTRO', 'utf-8');
+  fs.writeFileSync(protectedFile, 'ORIGINAL_SECRET', 'utf-8');
+
+  try {
+    // 1. Symlinked destination file (absMirror) is rejected without overwriting target
+    const symFile = path.join(tmp, 'symlink_target.txt');
+    fs.symlinkSync(protectedFile, symFile);
+    assert.throws(
+      () => mirrorOutputFiles([srcA], symFile),
+      /CRITICAL: Refusing to mirror output to symlinked destination path/
+    );
+    assert.equal(fs.readFileSync(protectedFile, 'utf-8'), 'ORIGINAL_SECRET');
+
+    // 2. Dangling symlink destination file is also rejected without creating target
+    const danglingTarget = path.join(protectedDir, 'never_created.txt');
+    const danglingLink = path.join(tmp, 'dangling_link.txt');
+    fs.symlinkSync(danglingTarget, danglingLink);
+    assert.throws(
+      () => mirrorOutputFiles([srcA], danglingLink),
+      /CRITICAL: Refusing to mirror output to symlinked destination path/
+    );
+    assert.equal(fs.existsSync(danglingTarget), false);
+
+    // 3. Symlinked destination directory (with or without trailing separator) is rejected
+    const symDir = path.join(tmp, 'symlink_dir');
+    fs.symlinkSync(protectedDir, symDir, 'dir');
+    assert.throws(
+      () => mirrorOutputFiles([srcA], symDir),
+      /CRITICAL: Refusing to mirror output to symlinked destination path/
+    );
+    assert.throws(
+      () => mirrorOutputFiles([srcA], symDir + path.sep),
+      /CRITICAL: Refusing to mirror output to symlinked destination path/
+    );
+    assert.equal(fs.existsSync(path.join(protectedDir, 'clip.mp3')), false);
+
+    // 4. Real destination directory containing a symlinked entry (dest) is rejected atomically
+    const realMirrorDir = path.join(tmp, 'real_mirror_dir');
+    fs.mkdirSync(realMirrorDir, { recursive: true });
+    fs.symlinkSync(protectedFile, path.join(realMirrorDir, 'clip.mp3'));
+    assert.throws(
+      () => mirrorOutputFiles([srcUnique, srcA], realMirrorDir + path.sep),
+      /CRITICAL: Refusing to mirror output to symlinked destination path/
+    );
+    assert.equal(fs.readFileSync(protectedFile, 'utf-8'), 'ORIGINAL_SECRET');
+    assert.equal(fs.existsSync(path.join(realMirrorDir, 'intro.mp3')), false);
+
+    // 5. Basename collision from distinct source directories is rejected atomically
+    const collisionDir = path.join(tmp, 'collision_dir');
+    assert.throws(
+      () => mirrorOutputFiles([srcA, srcB], collisionDir + path.sep),
+      /CRITICAL: Output mirror collision: multiple source files .* map to the same destination path/
+    );
+    assert.equal(fs.existsSync(path.join(collisionDir, 'clip.mp3')), false);
+
+    // 6. Duplicate references to the exact same physical source file remain allowed
+    const dedupDir = path.join(tmp, 'dedup_dir');
+    const mirroredDedup = mirrorOutputFiles([srcA, srcA], dedupDir + path.sep);
+    assert.equal(mirroredDedup.length, 2);
+    assert.equal(fs.readFileSync(path.join(dedupDir, 'clip.mp3'), 'utf-8'), 'AUDIO_A');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -218,3 +218,26 @@ test('weaveReadBatch - Failure Path 2: rejects non-existent stage_dir, empty sta
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('expected_status Segment Boundary (Issue #49) - iter_1 does not false-match iter_10 in single or batch weaveRead', () => {
+  const tmp = createTempDir();
+  const agentDir = path.join(tmp, 'stage01_setup', 'agents', 'writer');
+  weaveInit(agentDir, 'agent', 'initialized');
+  weaveUpdate(agentDir, 'in_progress/iter_10', 'Running iteration 10.');
+
+  // Exact match and valid parent segment match succeed
+  assert.equal(weaveRead(agentDir, undefined, 'in_progress').status, 'in_progress/iter_10');
+  assert.equal(weaveRead(agentDir, undefined, 'in_progress/iter_10').status, 'in_progress/iter_10');
+
+  // Partial segment prefix ('in_progress/iter_1' vs 'in_progress/iter_10') must NOT false-match
+  assert.throws(
+    () => weaveRead(agentDir, undefined, 'in_progress/iter_1'),
+    /CRITICAL: Status mismatch/
+  );
+
+  const batchMismatch = weaveReadBatch({ dirs: [agentDir], expected_status: 'in_progress/iter_1' });
+  assert.equal(batchMismatch.verified, false);
+  assert.equal(batchMismatch.status_mismatches.length, 1);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

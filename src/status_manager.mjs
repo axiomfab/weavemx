@@ -720,6 +720,20 @@ function deriveBatchAgentId(resolvedDir) {
 }
 
 /**
+ * Checks whether `actualStatus` equals `expectedStatus` or extends it at a `/` segment boundary
+ * (so `in_progress/iter_1` matches `in_progress/iter_1` and `in_progress/iter_1/sub`,
+ * but never false-matches `in_progress/iter_10`).
+ * @param {string} actualStatus
+ * @param {string} expectedStatus
+ * @returns {boolean}
+ */
+function statusMatchesExpected(actualStatus, expectedStatus) {
+  const cleanExpected = expectedStatus.replace(/\/+$/, '');
+  if (!cleanExpected) return actualStatus === expectedStatus;
+  return actualStatus === cleanExpected || actualStatus.startsWith(`${cleanExpected}/`);
+}
+
+/**
  * Checks whether declared outputs match expectedList using single-dir weaveRead port semantics.
  * @param {string[]} outputs
  * @param {string[]} expectedList
@@ -924,11 +938,11 @@ export function weaveReadBatch(batchConfig) {
     const isCompletedState = status === 'completed' || status.startsWith('completed/');
     const isAwaitingReview = status === 'awaiting_review' || status.startsWith('awaiting_review/');
     const expectsOnDiskFromStatus = typeof resolvedExpectedStatus === 'string' &&
-      (resolvedExpectedStatus.startsWith('completed') || resolvedExpectedStatus.startsWith('awaiting_review'));
+      (statusMatchesExpected(resolvedExpectedStatus, 'completed') || statusMatchesExpected(resolvedExpectedStatus, 'awaiting_review'));
     const requireOutputsOnDisk = isCompletedState || isAwaitingReview || expectsOnDiskFromStatus || expectedOutputsList !== null;
 
     if (resolvedExpectedStatus !== undefined && resolvedExpectedStatus !== null) {
-      if (!status.startsWith(resolvedExpectedStatus)) {
+      if (!statusMatchesExpected(status, resolvedExpectedStatus)) {
         statusMismatches.push(`${target.agent_id} (${status || 'empty'})`);
       }
     }
@@ -1079,7 +1093,7 @@ export function weaveRead(targetDir, expectedOutputs = undefined, expectedStatus
     if (typeof expectedStatus !== 'string' || !expectedStatus) {
       throw new TypeError('CRITICAL: Expected status must be a non-empty string.');
     }
-    if (!status.startsWith(expectedStatus)) {
+    if (!statusMatchesExpected(status, expectedStatus)) {
       throw new Error(`CRITICAL: Status mismatch. Expected status '${expectedStatus}', but weave.md defines '${status}'.`);
     }
   }

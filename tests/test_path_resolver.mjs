@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { substitutePathVariables, resolveInputEntry, mergeOutputDeclarations, verifyOutputFiles, mirrorOutputFiles } from '../src/path_resolver.mjs';
+import { inferLookupRoots, substitutePathVariables, resolveInputEntry, mergeOutputDeclarations, verifyOutputFiles, mirrorOutputFiles } from '../src/path_resolver.mjs';
 
 test('substitutePathVariables - Happy Path: substitutes ${PROJECT_DIR}, ${RUN_DIR}, and ${AGENT_DIR}', () => {
   const roots = {
@@ -281,4 +281,46 @@ test('Sandbox Containment (Issue #43): verifyOutputFiles blocks local source esc
   } finally {
     fs.rmSync(parentDir, { recursive: true, force: true });
   }
+});
+
+test('Path Resolver Edge Cases (Issue #49) - inferLookupRoots handles POSIX root and agents named output/runs; verifyOutputFiles supports multi-wildcard promotion and detects collisions', () => {
+  if (process.platform !== 'win32') {
+    const rootScoped = inferLookupRoots('/runs/show_root/stage01_setup/agents/writer');
+    assert.equal(rootScoped.workspaceRoot, '/');
+    assert.equal(rootScoped.contextDir, '/runs/show_root');
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-issue49-'));
+  const runDir = path.join(tmp, 'output', 'show_49');
+  const agentNamedOutput = path.join(runDir, 'stage01_setup', 'agents', 'output');
+  fs.mkdirSync(path.join(agentNamedOutput, 'sub_a'), { recursive: true });
+  fs.mkdirSync(path.join(agentNamedOutput, 'sub_b'), { recursive: true });
+
+  const roots = inferLookupRoots(agentNamedOutput);
+  assert.equal(roots.workspaceRoot, tmp);
+  assert.equal(roots.contextDir, runDir);
+
+  // Multi-wildcard basename mapping: act_*_seg_*.srt -> 07_act_*_seg_*.srt
+  fs.writeFileSync(path.join(agentNamedOutput, 'act_01_seg_02.srt'), 'SRT_01_02', 'utf-8');
+  fs.writeFileSync(path.join(agentNamedOutput, 'act_02_seg_05.srt'), 'SRT_02_05', 'utf-8');
+  const promoted = verifyOutputFiles(agentNamedOutput, ['act_*_seg_*.srt: ${RUN_DIR}/07_subs/out_act_*_seg_*.srt']);
+  assert.equal(promoted.length, 2);
+  assert.equal(fs.readFileSync(path.join(runDir, '07_subs', 'out_act_01_seg_02.srt'), 'utf-8'), 'SRT_01_02');
+  assert.equal(fs.readFileSync(path.join(runDir, '07_subs', 'out_act_02_seg_05.srt'), 'utf-8'), 'SRT_02_05');
+
+  // Mismatched wildcard counts fail fast
+  assert.throws(
+    () => verifyOutputFiles(agentNamedOutput, ['act_*_seg_*.srt: ${RUN_DIR}/07_subs/out_*.srt']),
+    /CRITICAL: Wildcard count mismatch/
+  );
+
+  // Colliding destination filenames in wildcard-to-dir promotion fail fast
+  fs.writeFileSync(path.join(agentNamedOutput, 'sub_a', 'clip.mp3'), 'A', 'utf-8');
+  fs.writeFileSync(path.join(agentNamedOutput, 'sub_b', 'clip.mp3'), 'B', 'utf-8');
+  assert.throws(
+    () => verifyOutputFiles(agentNamedOutput, ['sub_*/clip.mp3: ${RUN_DIR}/05_audio/']),
+    /CRITICAL: Wildcard output promotion collision/
+  );
+
+  fs.rmSync(tmp, { recursive: true, force: true });
 });

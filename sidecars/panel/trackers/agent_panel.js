@@ -36,19 +36,26 @@
     if (!raw || raw === 'null' || raw === 'None') return [];
     return Array.isArray(raw) ? raw.map(s => String(s).trim()).filter(s => s && s !== 'null' && s !== 'None') : [String(raw).trim()];
   }
-  function getAgentValueChip(fm, cardId = '', isDeliverableActive = false, outputItems = null) {
-    if (!fm && (!Array.isArray(outputItems) || outputItems.length === 0)) return '';
+  function buildAgentChipDescriptor(fm, cardId = '', isDeliverableActive = false, outputItems = null) {
+    if (!fm && (!Array.isArray(outputItems) || outputItems.length === 0)) return { isHtml: false, value: '' };
     const outs = getOutputsList(fm, outputItems);
     if (outs.length > 0) {
       const chipLabel = outs.length === 1 ? outs[0] : `${outs.length} outputs`;
       const activeCls = isDeliverableActive
         ? 'weave-deliverable-chip weave-deliverable-chip-active'
         : 'weave-deliverable-chip';
-      return `<button type="button" class="inline-flex items-center gap-1.5 font-mono text-[11px] border px-2 py-0.5 rounded cursor-pointer transition-all whitespace-nowrap min-w-0 ${activeCls}" title="${escapeHtml(chipLabel)}" data-deliverable-toggle="${escapeHtml(cardId)}">${ICON_FILE}<span class="truncate">${escapeHtml(chipLabel)}</span></button>`;
+      return {
+        isHtml: true,
+        value: `<button type="button" class="inline-flex items-center gap-1.5 font-mono text-[11px] border px-2 py-0.5 rounded cursor-pointer transition-all whitespace-nowrap min-w-0 ${activeCls}" title="${escapeHtml(chipLabel)}" data-deliverable-toggle="${escapeHtml(cardId)}">${ICON_FILE}<span class="truncate">${escapeHtml(chipLabel)}</span></button>`
+      };
     }
-    if (fm?.progress) return `${escapeHtml(fm.progress)} Verified`;
-    if (fm?.total_acts != null && fm?.total_segments != null) return `${fm.total_acts} Acts • ${fm.total_segments} Segments`;
-    return fm?.words != null ? `${fm.words} words` : '';
+    if (fm?.progress) return { isHtml: false, value: `${fm.progress} Verified` };
+    if (fm?.total_acts != null && fm?.total_segments != null) return { isHtml: false, value: `${fm.total_acts} Acts • ${fm.total_segments} Segments` };
+    return fm?.words != null ? { isHtml: false, value: `${fm.words} words` } : { isHtml: false, value: '' };
+  }
+  function getAgentValueChip(fm, cardId = '', isDeliverableActive = false, outputItems = null) {
+    const desc = buildAgentChipDescriptor(fm, cardId, isDeliverableActive, outputItems);
+    return desc.isHtml ? desc.value : escapeHtml(desc.value);
   }
   function formatFrontmatterOnly(fm, statusContent, inputStatuses = []) {
     let effectiveFm = fm;
@@ -108,11 +115,11 @@
 
   function formatHumanLogBody(rawBody) {
     const rt = (typeof window !== 'undefined' && window.RuntimeTracker) || (typeof RuntimeTracker !== 'undefined' ? RuntimeTracker : null);
-    return rt?.formatHumanLogBody ? rt.formatHumanLogBody(rawBody) : rawBody;
+    return rt?.formatHumanLogBody ? rt.formatHumanLogBody(rawBody) : escapeHtml(rawBody);
   }
 
-  function getShowrunnerChip(fm) { return (fm?.total_acts != null && fm?.total_segments != null) ? `${fm.total_acts} Acts • ${fm.total_segments} Segments` : ''; }
-  function getSourcerChip(fm) { return fm?.progress ? `${fm.progress} Verified` : ''; }
+  function getShowrunnerChip(fm) { return (fm?.total_acts != null && fm?.total_segments != null) ? `${escapeHtml(String(fm.total_acts))} Acts • ${escapeHtml(String(fm.total_segments))} Segments` : ''; }
+  function getSourcerChip(fm) { return fm?.progress ? `${escapeHtml(String(fm.progress))} Verified` : ''; }
 
   function getGroupSummary(node) {
     if (!node) return { total: 0, completed: 0, inProgress: 0 };
@@ -235,7 +242,14 @@
         mainContentHtml = `<div data-agent-body="${escapeHtml(cardId)}" class="py-6 text-center text-xs text-slate-500 italic font-mono select-text">No frontmatter available. No logs recorded yet. Agent is pending or starting up...</div>`;
       }
     }
-    const wrappedChip = customChip ? (String(customChip).trimStart().startsWith('<') ? customChip : `<span class="weave-plain-chip truncate whitespace-nowrap" title="${escapeHtml(customChip)}">${customChip}</span>`) : '';
+    let wrappedChip = '';
+    if (customChip && typeof customChip === 'object' && 'value' in customChip) {
+      wrappedChip = customChip.isHtml
+        ? customChip.value
+        : (customChip.value ? `<span class="weave-plain-chip truncate whitespace-nowrap" title="${escapeHtml(customChip.value)}">${escapeHtml(customChip.value)}</span>` : '');
+    } else if (customChip) {
+      wrappedChip = `<span class="weave-plain-chip truncate whitespace-nowrap" title="${escapeHtml(customChip)}">${escapeHtml(customChip)}</span>`;
+    }
     return `<div class="weave-card rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden shadow-sm transition-all"><div class="weave-card-header p-3 bg-slate-900/80 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-800/50 transition-colors" data-concept-toggle="${escapeHtml(cardId)}"><div class="weave-card-title-wrap flex items-center gap-2.5 min-w-0"><span class="inline-flex items-center justify-center shrink-0 text-slate-400 transform transition-transform duration-150 ${isOpen ? 'rotate-90' : ''}">${ICON_CHEVRON}</span><span class="weave-card-title font-bold text-xs text-slate-200 tracking-wide truncate" title="${escapeHtml(title)}">${escapeHtml(title)}</span></div><div class="weave-card-meta flex items-center gap-2 font-mono text-[11px] min-w-0">${wrappedChip ? `<span class="weave-card-chip-group inline-flex items-center gap-2 text-slate-400 mr-1 min-w-0">${wrappedChip}<span class="weave-sep-dot" aria-hidden="true"></span></span>` : ''}${getStatusBadge(status, cardId)}</div></div>${isOpen ? `<div class="weave-card-expanded p-4 border-t border-slate-800/70 bg-slate-950/40 space-y-3"><div class="weave-card-toolbar flex items-center justify-between gap-2 text-xs text-slate-400 border-b border-slate-800/60 pb-2 min-w-0">${headerActionHtml}</div>${mainContentHtml}</div>` : ''}</div>`;
   }
 
@@ -257,7 +271,7 @@
       return `<div class="weave-group rounded-xl border border-slate-800/80 bg-slate-900/30 p-2.5 space-y-2 transition-all"><div class="weave-group-header flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition-colors" data-group-toggle="${escapeHtml(groupId)}"><div class="flex items-center gap-2 min-w-0"><span class="inline-flex items-center justify-center shrink-0 text-slate-400 transform transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}">${ICON_CHEVRON}</span><span class="weave-group-title font-bold text-xs text-white tracking-wide truncate" title="${escapeHtml(title)}">${escapeHtml(title)}</span></div>${getGroupSummaryChip(node)}</div>${isExpanded ? `<div class="space-y-2 mt-1.5">${sortedChildren.map(child => renderNode(child, stageNum, mediaContext)).join('')}</div>` : ''}</div>`;
     }
     const cardId = (stageNum != null) ? `card_s${stageNum}_${node.id}` : `card_${node.id}`;
-    const chip = getAgentValueChip(node.frontmatter, cardId, cardViewModes.get(cardId) === 'deliverable', node.outputItems);
+    const chip = buildAgentChipDescriptor(node.frontmatter, cardId, cardViewModes.get(cardId) === 'deliverable', node.outputItems);
     return renderAgentCard(cardId, formatAgentTitle(node.name || node.id), node, chip, mediaContext);
   }
 

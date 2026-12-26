@@ -137,6 +137,51 @@ export function validateConversationId(conversationId) {
 }
 
 /**
+ * Throws a CRITICAL error if statusPath is a symbolic link (including broken/dangling symlinks).
+ * @param {string} statusPath
+ */
+function assertNotSymlinkStatusFile(statusPath) {
+  if (fs.lstatSync(statusPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`CRITICAL: Refusing to access symlinked weave.md: ${statusPath}`);
+  }
+}
+
+/**
+ * Atomically writes serialized weave.md content via a sibling temporary file and rename,
+ * refusing to overwrite symlinked status files and preventing partial/empty O_TRUNC reads.
+ * @param {string} statusPath
+ * @param {string} content
+ */
+export function writeStatusFileAtomic(statusPath, content) {
+  if (typeof statusPath !== 'string' || !statusPath.trim()) {
+    throw new TypeError('CRITICAL: statusPath must be a non-empty string.');
+  }
+  if (typeof content !== 'string') {
+    throw new TypeError('CRITICAL: content must be a string.');
+  }
+  assertNotSymlinkStatusFile(statusPath);
+  const dir = path.dirname(statusPath);
+  const tmpPath = path.join(
+    dir,
+    `.weave.md.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+  );
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf-8', flag: 'wx' });
+    assertNotSymlinkStatusFile(statusPath);
+    fs.renameSync(tmpPath, statusPath);
+  } catch (err) {
+    try {
+      if (fs.lstatSync(tmpPath, { throwIfNoEntry: false })) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // best-effort temp cleanup
+    }
+    throw err;
+  }
+}
+
+/**
  * Initializes a new weave.md in target directory, or resets an existing agent workspace when `reset: true`.
  * @param {string} targetDir
  * @param {string | Record<string, unknown>} [type='agent']
@@ -249,6 +294,7 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
     if (fs.existsSync(cleanRawTarget) && fs.lstatSync(cleanRawTarget).isSymbolicLink()) {
       throw new Error(`CRITICAL: Refusing to reset symlinked directory: ${resolvedDir}`);
     }
+    assertNotSymlinkStatusFile(statusPath);
     if (!fs.existsSync(statusPath) || !fs.statSync(statusPath).isFile()) {
       throw new Error(`CRITICAL: Refusing to reset directory without existing weave.md: ${resolvedDir}`);
     }
@@ -323,8 +369,11 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
   if (resolvedReset) {
     fs.rmSync(resolvedDir, { recursive: true, force: true });
     fs.mkdirSync(resolvedDir, { recursive: true });
-  } else if (!fs.existsSync(resolvedDir)) {
-    fs.mkdirSync(resolvedDir, { recursive: true });
+  } else {
+    assertNotSymlinkStatusFile(statusPath);
+    if (!fs.existsSync(resolvedDir)) {
+      fs.mkdirSync(resolvedDir, { recursive: true });
+    }
   }
 
   const now = new Date().toISOString();
@@ -344,7 +393,7 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
     ? `# Pipeline Status\n\n- ${now}: \`${resolvedStatus}\` - Pipeline execution ${resolvedReset ? 'reset' : 'initialized'}\n`
     : `# ${agentName} Status\n\n- ${now}: \`${resolvedStatus}\` - ${resolvedReset ? 'Reset and initialized status' : 'Initialized status'}\n`;
 
-  fs.writeFileSync(statusPath, serializeStatus(frontmatter, initialBody), 'utf-8');
+  writeStatusFileAtomic(statusPath, serializeStatus(frontmatter, initialBody));
 
   return {
     success: true,
@@ -414,6 +463,7 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
 
   const resolvedDir = path.resolve(targetDir);
   const statusPath = path.join(resolvedDir, 'weave.md');
+  assertNotSymlinkStatusFile(statusPath);
   if (!fs.existsSync(statusPath)) {
     throw new Error(`CRITICAL: weave.md not found in directory: ${resolvedDir}`);
   }
@@ -448,7 +498,7 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
       updatedBody = updatedBody ? `${updatedBody}\n${logEntry}` : `# Status Log\n\n${logEntry}`;
     }
 
-    fs.writeFileSync(statusPath, serializeStatus(frontmatter, updatedBody), 'utf-8');
+    writeStatusFileAtomic(statusPath, serializeStatus(frontmatter, updatedBody));
     return {
       success: true,
       message: `WEAVE_UPDATE_OK: conversation_id -> ${validatedConversationId} (status unchanged: ${existingStatus})`,
@@ -521,7 +571,7 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
     updatedBody = `# Status Log\n\n${logEntry}`;
   }
 
-  fs.writeFileSync(statusPath, serializeStatus(frontmatter, updatedBody), 'utf-8');
+  writeStatusFileAtomic(statusPath, serializeStatus(frontmatter, updatedBody));
   const conversationSuffix = validatedConversationId !== null ? ` | conversation_id -> ${validatedConversationId}` : '';
   const mirrorSuffix = mirroredFiles ? ` | Mirrored: ${JSON.stringify(mirroredFiles)}` : '';
   return {
@@ -550,6 +600,7 @@ export function weaveVerify(targetDir, expectedId = null) {
   }
   const resolvedDir = path.resolve(targetDir);
   const statusPath = path.join(resolvedDir, 'weave.md');
+  assertNotSymlinkStatusFile(statusPath);
   if (!fs.existsSync(statusPath)) {
     throw new Error(`CRITICAL: weave.md not found in directory: ${resolvedDir}`);
   }
@@ -924,6 +975,7 @@ export function weaveReadBatch(batchConfig) {
 
   for (const target of targets) {
     const statusPath = path.join(target.resolvedDir, 'weave.md');
+    assertNotSymlinkStatusFile(statusPath);
     if (!fs.existsSync(statusPath)) {
       throw new Error(`CRITICAL: weave.md not found in directory: ${target.resolvedDir}`);
     }
@@ -1071,6 +1123,7 @@ export function weaveRead(targetDir, expectedOutputs = undefined, expectedStatus
   }
   const resolvedDir = path.resolve(targetDir);
   const statusPath = path.join(resolvedDir, 'weave.md');
+  assertNotSymlinkStatusFile(statusPath);
   if (!fs.existsSync(statusPath)) {
     throw new Error(`CRITICAL: weave.md not found in directory: ${resolvedDir}`);
   }

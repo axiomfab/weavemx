@@ -6,6 +6,33 @@ import { checkAgentInputs, resolveAgentOutputs, isPathWithinRoot } from './input
 const FORBIDDEN_FM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_FM_KEY_REGEX = /^[A-Za-z0-9_-]+$/;
 
+function writeStatusFileAtomic(filePath, content) {
+  if (fs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`CRITICAL: Refusing to write symlinked weave.md: ${filePath}`);
+  }
+  const dir = path.dirname(filePath);
+  const tmpPath = path.join(
+    dir,
+    `.weave.md.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+  );
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf-8', flag: 'wx' });
+    if (fs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`CRITICAL: Refusing to write symlinked weave.md: ${filePath}`);
+    }
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.lstatSync(tmpPath, { throwIfNoEntry: false })) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // best-effort temp cleanup
+    }
+    throw err;
+  }
+}
+
 export function executeStatusUpdate(params, workspaceRoot) {
   if (!params || typeof params !== 'object') throw new TypeError('CRITICAL: params must be a non-null object');
   const { show, stage, agent, status, metadata, content, mode = 'append' } = params;
@@ -26,6 +53,9 @@ export function executeStatusUpdate(params, workspaceRoot) {
     throw new Error(`CRITICAL: Path traversal detected in stage parameter '${stage}'`);
   }
   const agentsDir = path.join(stageRoot, 'agents');
+  if (!isPathWithinRoot(agentsDir, stageRoot, false)) {
+    throw new Error(`CRITICAL: Path traversal detected in agents directory for stage '${stage}'`);
+  }
   const agentDir = path.resolve(agentsDir, agent);
   if (!isPathWithinRoot(agentDir, agentsDir, false)) {
     throw new Error(`CRITICAL: Path traversal detected in agent parameter '${agent}'`);
@@ -33,6 +63,13 @@ export function executeStatusUpdate(params, workspaceRoot) {
   if (!fs.existsSync(agentDir)) fs.mkdirSync(agentDir, { recursive: true });
 
   const filePath = path.join(agentDir, 'weave.md');
+  if (
+    fs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink() ||
+    !isPathWithinRoot(filePath, agentsDir, false)
+  ) {
+    throw new Error(`CRITICAL: Refusing to access symlinked or out-of-root weave.md: ${filePath}`);
+  }
+
   let currentFm = {}, currentBody = '';
   if (fs.existsSync(filePath)) {
     const parsed = parseFrontmatter(fs.readFileSync(filePath, 'utf-8'));
@@ -41,11 +78,17 @@ export function executeStatusUpdate(params, workspaceRoot) {
   } else {
     const legacyStatusPath = path.join(agentDir, 'status.md');
     const legacyFlatPath = path.join(agentsDir, `${agent}.md`);
-    if (fs.existsSync(legacyStatusPath)) {
+    if (fs.lstatSync(legacyStatusPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`CRITICAL: Refusing to access symlinked status.md: ${legacyStatusPath}`);
+    }
+    if (fs.lstatSync(legacyFlatPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`CRITICAL: Refusing to access symlinked legacy status file: ${legacyFlatPath}`);
+    }
+    if (fs.existsSync(legacyStatusPath) && isPathWithinRoot(legacyStatusPath, agentsDir, false)) {
       const parsed = parseFrontmatter(fs.readFileSync(legacyStatusPath, 'utf-8'));
       currentFm = parsed.frontmatter;
       currentBody = parsed.body.trim();
-    } else if (fs.existsSync(legacyFlatPath)) {
+    } else if (fs.existsSync(legacyFlatPath) && isPathWithinRoot(legacyFlatPath, agentsDir, false)) {
       const parsed = parseFrontmatter(fs.readFileSync(legacyFlatPath, 'utf-8'));
       currentFm = parsed.frontmatter;
       currentBody = parsed.body.trim();
@@ -79,11 +122,25 @@ export function executeStatusUpdate(params, workspaceRoot) {
     finalBody = currentBody ? `${currentBody}\n\n${newEntry}` : newEntry;
   }
 
-  fs.writeFileSync(filePath, serializeStatus(currentFm, finalBody, { allowExtraKeys: true }), 'utf-8');
+  writeStatusFileAtomic(filePath, serializeStatus(currentFm, finalBody, { allowExtraKeys: true }));
   return { filePath, frontmatter: currentFm, body: finalBody };
 }
 
-function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName) {
+function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName, containmentRoot = null) {
+  const resolvedAgentsDir = path.resolve(agentsDir);
+  const effectiveRoot = containmentRoot ? path.resolve(containmentRoot) : resolvedAgentsDir;
+  if (!isPathWithinRoot(resolvedAgentsDir, effectiveRoot, true)) {
+    return {};
+  }
+
+  function isSafeStatusFile(candidateFile) {
+    return !fs.lstatSync(candidateFile, { throwIfNoEntry: false })?.isSymbolicLink() &&
+      isPathWithinRoot(candidateFile, resolvedAgentsDir, false) &&
+      isPathWithinRoot(candidateFile, effectiveRoot, false) &&
+      fs.existsSync(candidateFile) &&
+      fs.statSync(candidateFile).isFile();
+  }
+
   function getNodeTime(n) {
     if (!n) return 0;
     if (typeof n.createdAt === 'number' && n.createdAt > 0) return n.createdAt;
@@ -96,8 +153,10 @@ function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName) {
   function scanDir(dir, rel = '') {
     const weaveFile = path.join(dir, 'weave.md');
     const legacyStatusFile = path.join(dir, 'status.md');
-    const statusFile = fs.existsSync(weaveFile) ? weaveFile : legacyStatusFile;
-    if (rel && fs.existsSync(statusFile)) {
+    const statusFile = isSafeStatusFile(weaveFile)
+      ? weaveFile
+      : (isSafeStatusFile(legacyStatusFile) ? legacyStatusFile : null);
+    if (rel && statusFile) {
       const raw = fs.readFileSync(statusFile, 'utf-8');
       const parsed = parseFrontmatter(raw);
       const fm = parsed.frontmatter;
@@ -138,6 +197,7 @@ function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName) {
       for (const ent of entries) {
         if (ent.isFile() && ent.name.endsWith('.md') && ent.name !== 'weave.md' && ent.name !== 'status.md') {
           const filePath = path.join(dir, ent.name);
+          if (!isSafeStatusFile(filePath)) continue;
           const raw = fs.readFileSync(filePath, 'utf-8');
           const parsed = parseFrontmatter(raw);
           const fm = parsed.frontmatter;
@@ -173,6 +233,9 @@ function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName) {
     for (const ent of entries) {
       if (ent.isDirectory()) {
         const subDir = path.join(dir, ent.name);
+        if (!isPathWithinRoot(subDir, resolvedAgentsDir, false) || !isPathWithinRoot(subDir, effectiveRoot, false)) {
+          continue;
+        }
         const subRel = rel ? `${rel}/${ent.name}` : ent.name;
         const child = scanDir(subDir, subRel);
         if (child) children.push(child);
@@ -239,6 +302,9 @@ export function readStageAgents(showDir, stageName, workspaceRoot) {
     throw new TypeError('CRITICAL: showDir, stageName, and workspaceRoot are required strings');
   }
   const showFullPath = resolveShowFullPath(showDir, workspaceRoot);
+  const containmentRoot = isPathWithinRoot(showFullPath, workspaceRoot, false)
+    ? path.resolve(workspaceRoot)
+    : path.resolve(showFullPath);
   let agentsDir = path.join(showFullPath, stageName, 'agents');
   if (!fs.existsSync(agentsDir)) {
     const altStage = stageName.startsWith('stage') ? stageName.replace(/^stage/, '') : `stage${stageName}`;
@@ -249,7 +315,7 @@ export function readStageAgents(showDir, stageName, workspaceRoot) {
       return {};
     }
   }
-  return scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName);
+  return scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName, containmentRoot);
 }
 
 export function readDirectAgents(showDir, workspaceRoot) {
@@ -257,11 +323,14 @@ export function readDirectAgents(showDir, workspaceRoot) {
     throw new TypeError('CRITICAL: showDir and workspaceRoot are required strings');
   }
   const showFullPath = resolveShowFullPath(showDir, workspaceRoot);
+  const containmentRoot = isPathWithinRoot(showFullPath, workspaceRoot, false)
+    ? path.resolve(workspaceRoot)
+    : path.resolve(showFullPath);
   const agentsDir = path.join(showFullPath, 'agents');
   if (!fs.existsSync(agentsDir)) {
     return {};
   }
-  return scanAgentsDir(agentsDir, workspaceRoot, showDir, null);
+  return scanAgentsDir(agentsDir, workspaceRoot, showDir, null, containmentRoot);
 }
 
 export function readAllStagesAgents(showDir, workspaceRoot) {

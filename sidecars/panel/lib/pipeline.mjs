@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STAGE_DIR_REGEX } from '../../../src/status_grammar.mjs';
@@ -281,6 +281,20 @@ export function getActiveContextDir(workspaceDir) {
 
 export const getActiveShowDir = getActiveContextDir;
 
+function isSafeFileWithinShow(filePath, showDir, rejectDirectSymlink = false) {
+  try {
+    if (rejectDirectSymlink && lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      return false;
+    }
+    if (!isPathWithinRoot(filePath, showDir, false)) {
+      return false;
+    }
+    return existsSync(filePath) && statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export function extractContextTitle(showDir) {
   if (!showDir) return 'WeaveMX Pipeline';
 
@@ -295,7 +309,7 @@ export function extractContextTitle(showDir) {
     join(showDir, 'setup.md')
   ];
   for (const cand of directCandidates) {
-    if (existsSync(cand)) {
+    if (isSafeFileWithinShow(cand, showDir, false)) {
       const text = readFileSync(cand, 'utf8');
       const h1Match = text.match(/^#\s+(?:(?:Show\s+)?Concept:\s*|(?:Director\s+)?Setup(?:\s*&\s*Guidelines)?:\s*|Article:\s*)?(.+)$/m);
       if (h1Match) return h1Match[1].trim();
@@ -310,7 +324,7 @@ export function extractContextTitle(showDir) {
     join(showDir, 'stage01_drafting', 'agents', 'writer', 'draft.md')
   ];
   for (const s of stageCandidates) {
-    if (existsSync(s)) {
+    if (isSafeFileWithinShow(s, showDir, false)) {
       const text = readFileSync(s, 'utf8');
       const topicMatch = text.match(/\*\s+\*\*Topic\*\*:\s*(.+)/i);
       if (topicMatch) return topicMatch[1].trim();
@@ -322,7 +336,7 @@ export function extractContextTitle(showDir) {
   // 3. Check weave.md (or legacy status.md)
   for (const statusName of ['weave.md', 'status.md']) {
     const statusPath = join(showDir, statusName);
-    if (existsSync(statusPath)) {
+    if (isSafeFileWithinShow(statusPath, showDir, true)) {
       const text = readFileSync(statusPath, 'utf8');
       const topicMatch = text.match(/topic:\s*"?([^"\r\n]+)"?/i);
       if (topicMatch) return topicMatch[1].trim();
@@ -355,7 +369,7 @@ export function parseOrchestratorState(showDir) {
   }
   const candidates = [join(showDir, 'weave.md'), join(showDir, 'state.md'), join(showDir, 'status.md')];
   for (const c of candidates) {
-    if (existsSync(c)) {
+    if (isSafeFileWithinShow(c, showDir, true)) {
       const rawText = readFileSync(c, 'utf8');
       const { frontmatter } = parseFrontmatter(rawText);
       let rawStatus = '';
@@ -501,7 +515,7 @@ export function evaluatePipelineStages(showDir) {
       let isAwaitingStageReview = false;
       for (const statusName of ['weave.md', 'status.md']) {
         const stageStatusPath = join(stagePath, statusName);
-        if (existsSync(stageStatusPath)) {
+        if (isSafeFileWithinShow(stageStatusPath, showDir, true)) {
           const text = readFileSync(stageStatusPath, 'utf8');
           const sm = text.match(/status:\s*"?([^"\r\n]+)"?/i);
           if (sm) {

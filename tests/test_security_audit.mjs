@@ -10,7 +10,8 @@ import { pathToFileURL } from 'node:url';
 import { isPathWithinRoot, resolveSafeMediaPath } from '../sidecars/panel/lib/input_verifier.mjs';
 import { executeStatusUpdate, readStageAgents } from '../sidecars/panel/lib/status_tool.mjs';
 import { buildSidecarIndexHtml, resolveHostTheme, serializeHostCssVariables } from '../sidecars/panel/lib/host_theme.mjs';
-import { resolveSafeWorkspaceRoot } from '../sidecars/panel/lib/pipeline.mjs';
+import { resolveSafeWorkspaceRoot, evaluatePipelineStages } from '../sidecars/panel/lib/pipeline.mjs';
+import { weaveInit, weaveUpdate, weaveVerify, weaveRead, writeStatusFileAtomic } from '../src/status_manager.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -279,3 +280,69 @@ test('Sidecar Security (#44) - resolveSafeWorkspaceRoot rejects root/unmarked di
     fs.rmSync(tmpParent, { recursive: true, force: true });
   }
 });
+
+test('Symlink Containment & Atomic Writes (#59) - blocks dangling symlink escapes, symlinked weave.md clobbers, and sidecar symlink read disclosure', () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-sec59-'));
+  try {
+    const wsDir = path.join(tmpBase, 'workspace');
+    const outsideDir = path.join(tmpBase, 'outside');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    // 1. Dangling symlink escaping root must fail isPathWithinRoot
+    const danglingLink = path.join(wsDir, 'dangling_out.md');
+    fs.symlinkSync(path.join(outsideDir, 'nonexistent_created_later.md'), danglingLink);
+    assert.equal(isPathWithinRoot(danglingLink, wsDir, false), false, 'Dangling symlink to outside target must be rejected');
+
+    // In-root dangling symlink must remain allowed
+    const inRootDangling = path.join(wsDir, 'in_root_dangling.md');
+    fs.symlinkSync(path.join(wsDir, 'sub', 'future.md'), inRootDangling);
+    assert.equal(isPathWithinRoot(inRootDangling, wsDir, false), true, 'In-root dangling symlink must remain allowed');
+
+    // Symlink loop must terminate and return false
+    const loopA = path.join(wsDir, 'loopA');
+    const loopB = path.join(wsDir, 'loopB');
+    fs.symlinkSync(loopB, loopA);
+    fs.symlinkSync(loopA, loopB);
+    assert.equal(isPathWithinRoot(loopA, wsDir, false), false, 'Symlink cycle must return false safely');
+
+    // 2. Symlinked weave.md rejected in weaveInit, weaveUpdate, weaveVerify, weaveRead, and executeStatusUpdate
+    const secretFile = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(secretFile, 'TOP_SECRET_HOST_CONTENT', 'utf8');
+
+    const agentDir = path.join(wsDir, 'runs', 'show_01', 'stage01_setup', 'agents', 'writer');
+    fs.mkdirSync(agentDir, { recursive: true });
+    const symlinkWeave = path.join(agentDir, 'weave.md');
+    fs.symlinkSync(secretFile, symlinkWeave);
+
+    assert.throws(() => weaveInit(agentDir), /Refusing to access symlinked weave\.md/);
+    assert.throws(() => weaveUpdate(agentDir, 'in_progress', 'hack'), /Refusing to access symlinked weave\.md/);
+    assert.throws(() => weaveVerify(agentDir), /Refusing to access symlinked weave\.md/);
+    assert.throws(() => weaveRead(agentDir), /Refusing to access symlinked weave\.md/);
+    assert.equal(fs.readFileSync(secretFile, 'utf8'), 'TOP_SECRET_HOST_CONTENT', 'External target file must remain untouched');
+
+    // executeStatusUpdate also rejects symlinked weave.md
+    assert.throws(
+      () => executeStatusUpdate({ show: 'show_01', stage: 'stage01_setup', agent: 'writer', status: 'in_progress' }, wsDir),
+      /Refusing to access symlinked/
+    );
+    assert.equal(fs.readFileSync(secretFile, 'utf8'), 'TOP_SECRET_HOST_CONTENT');
+
+    // 3. Sidecar scanAgentsDir & evaluatePipelineStages do not leak symlinked weave.md body
+    const scanned = readStageAgents('show_01', 'stage01_setup', wsDir);
+    assert.equal(scanned.writer, undefined, 'Symlinked weave.md must be ignored by readStageAgents');
+    assert.deepEqual(scanned._nodes, [], 'Symlinked weave.md must produce zero agent nodes');
+    const stages = evaluatePipelineStages(path.join(wsDir, 'runs', 'show_01'), wsDir);
+    assert.equal(JSON.stringify(stages).includes('TOP_SECRET_HOST_CONTENT'), false);
+
+    // 4. Atomic write helper writes weave.md cleanly with zero leftover .tmp files
+    fs.unlinkSync(symlinkWeave);
+    weaveInit(agentDir, { status: 'initialized' });
+    weaveUpdate(agentDir, 'in_progress', 'Drafting content');
+    const entries = fs.readdirSync(agentDir);
+    assert.deepEqual(entries, ['weave.md'], 'Atomic write must leave zero .weave.md.tmp.* files');
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+

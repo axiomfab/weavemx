@@ -5,6 +5,8 @@
   let selectedContextDir = null;
   let activeWorkspaceUri = null;
   let pollInterval = null;
+  let latestRequestSeq = 0;
+  let inFlightPollCount = 0;
 
   function escapeHtml(str) {
     if (str === null || str === undefined || str === '') return '';
@@ -16,7 +18,40 @@
       .replace(/'/g, '&#039;');
   }
 
-  async function getParams() {
+  function normalizeContextDir(dir) {
+    if (typeof dir !== 'string' || !dir.trim()) return null;
+    const s = dir.trim().replace(/\\/g, '/');
+    return s.length > 1 ? s.replace(/\/+$/, '') : s;
+  }
+
+  function resetRunScopedState(nextContextDir) {
+    selectedStageNum = null;
+    const panel = (typeof window !== 'undefined') ? (window.AgentPanel || window.ConceptTracker) : null;
+    if (!panel) return;
+    if (typeof panel.setContextScope === 'function') {
+      panel.setContextScope(nextContextDir);
+    } else if (typeof panel.resetUiState === 'function') {
+      panel.resetUiState();
+    } else {
+      if (panel.expandedCards && typeof panel.expandedCards.clear === 'function') panel.expandedCards.clear();
+      if (panel.expandedGroups && typeof panel.expandedGroups.clear === 'function') panel.expandedGroups.clear();
+      if (panel.collapsedStages && typeof panel.collapsedStages.clear === 'function') panel.collapsedStages.clear();
+      if (panel.cardViewModes && typeof panel.cardViewModes.clear === 'function') panel.cardViewModes.clear();
+      if (panel.pendingScrollBottom && typeof panel.pendingScrollBottom.clear === 'function') panel.pendingScrollBottom.clear();
+    }
+  }
+
+  function applyContextDirSwitch(dirPath) {
+    const prevDir = selectedContextDir || (pipelineData ? (pipelineData.contextDir || pipelineData.showDir) : null);
+    const prevNorm = normalizeContextDir(prevDir);
+    const nextNorm = normalizeContextDir(dirPath);
+    selectedContextDir = dirPath;
+    if (prevNorm !== nextNorm) {
+      resetRunScopedState(dirPath);
+    }
+  }
+
+  async function getParams(contextDir = selectedContextDir) {
     const parts = [];
     if (window.sidecar && window.sidecar.getWorkspaceUris) {
       try {
@@ -31,15 +66,15 @@
         console.warn('Workspace URI lookup failed:', e);
       }
     }
-    if (selectedContextDir) {
-      parts.push(`contextDir=${encodeURIComponent(selectedContextDir)}`);
-      parts.push(`showDir=${encodeURIComponent(selectedContextDir)}`);
+    if (contextDir) {
+      parts.push(`contextDir=${encodeURIComponent(contextDir)}`);
+      parts.push(`showDir=${encodeURIComponent(contextDir)}`);
     }
     return parts.length > 0 ? `?${parts.join('&')}` : '';
   }
 
-  async function fetchJSON(url) {
-    const params = await getParams();
+  async function fetchJSON(url, contextDir = selectedContextDir) {
+    const params = await getParams(contextDir);
     const fullUrl = url + params;
     const fetchFn = (window.sidecar && window.sidecar.fetch) ? window.sidecar.fetch.bind(window.sidecar) : window.fetch;
     const res = await fetchFn(fullUrl);
@@ -55,19 +90,34 @@
 
   function applyPipelinePayload(nextPayload) {
     if (!nextPayload || typeof nextPayload !== 'object') return;
+    const prevEffectiveDir = selectedContextDir || (pipelineData ? (pipelineData.contextDir || pipelineData.showDir) : null);
+    let nextSelectedDir = selectedContextDir;
+    if (typeof nextPayload.selectedContextDir === 'string' && nextPayload.selectedContextDir) {
+      nextSelectedDir = nextPayload.selectedContextDir;
+    } else {
+      const activeDir = nextPayload.contextDir || nextPayload.showDir || null;
+      if (!nextSelectedDir && activeDir) {
+        nextSelectedDir = activeDir;
+      }
+    }
+    const nextEffectiveDir = nextSelectedDir || nextPayload.contextDir || nextPayload.showDir || null;
+    const prevNorm = normalizeContextDir(prevEffectiveDir);
+    const nextNorm = normalizeContextDir(nextEffectiveDir);
+    if (prevNorm !== null && nextNorm !== null && prevNorm !== nextNorm) {
+      resetRunScopedState(nextEffectiveDir);
+    } else if (nextNorm !== null) {
+      const panel = (typeof window !== 'undefined') ? (window.AgentPanel || window.ConceptTracker) : null;
+      if (panel && typeof panel.setContextScope === 'function') {
+        panel.setContextScope(nextEffectiveDir);
+      }
+    }
+
+    selectedContextDir = nextSelectedDir;
     pipelineData = nextPayload;
     const errRoot = typeof document !== 'undefined' ? document.getElementById('error-banner-root') : null;
     if (errRoot) {
       errRoot.style.display = 'none';
       errRoot.innerHTML = '';
-    }
-    if (typeof nextPayload.selectedContextDir === 'string' && nextPayload.selectedContextDir) {
-      selectedContextDir = nextPayload.selectedContextDir;
-    } else {
-      const activeDir = nextPayload.contextDir || nextPayload.showDir || null;
-      if (!selectedContextDir && activeDir) {
-        selectedContextDir = activeDir;
-      }
     }
     if (typeof nextPayload.focusStageNum === 'number' && selectedStageNum === null) {
       selectedStageNum = nextPayload.focusStageNum;
@@ -78,16 +128,33 @@
     renderUI();
   }
 
-  async function refreshData() {
-    const bridge = getHostBridge();
-    if (bridge && typeof bridge.requestPipeline === 'function') {
-      bridge.requestPipeline(selectedContextDir);
+  async function refreshData(contextDirOverride, options = {}) {
+    const isBackgroundPoll = Boolean(options && options.isBackgroundPoll);
+    if (isBackgroundPoll && inFlightPollCount > 0) {
       return;
     }
+    if (typeof contextDirOverride === 'string' && contextDirOverride.trim()) {
+      applyContextDirSwitch(contextDirOverride);
+    }
+    const requestedContextDir = selectedContextDir;
+    const bridge = getHostBridge();
+    if (bridge && typeof bridge.requestPipeline === 'function') {
+      ++latestRequestSeq;
+      bridge.requestPipeline(requestedContextDir);
+      return;
+    }
+    const reqSeq = ++latestRequestSeq;
+    inFlightPollCount += 1;
     try {
-      const nextPayload = await fetchJSON('/api/pipeline');
+      const nextPayload = await fetchJSON('/api/pipeline', requestedContextDir);
+      if (reqSeq !== latestRequestSeq) {
+        return;
+      }
       applyPipelinePayload(nextPayload);
     } catch (err) {
+      if (reqSeq !== latestRequestSeq) {
+        return;
+      }
       console.error('Error refreshing pipeline panel:', err);
       const errRoot = typeof document !== 'undefined' ? document.getElementById('error-banner-root') : null;
       if (errRoot) {
@@ -101,7 +168,20 @@
           }
         }
       }
+    } finally {
+      inFlightPollCount = Math.max(0, inFlightPollCount - 1);
     }
+  }
+
+  function handleSelectContext(dirPath) {
+    applyContextDirSwitch(dirPath);
+    const bridge = getHostBridge();
+    if (bridge && typeof bridge.selectContext === 'function') {
+      ++latestRequestSeq;
+      bridge.selectContext(dirPath);
+      return Promise.resolve();
+    }
+    return refreshData();
   }
 
   function renderHeader() {
@@ -115,22 +195,12 @@
         contexts: runs,
         activePath: activeDir,
         onSelectShow: (dirPath) => {
-          selectedContextDir = dirPath;
-          if (bridge && typeof bridge.selectContext === 'function') {
-            bridge.selectContext(dirPath);
-          } else {
-            refreshData();
-          }
+          handleSelectContext(dirPath);
         },
         onSelectContext: (dirPath) => {
-          selectedContextDir = dirPath;
-          if (bridge && typeof bridge.selectContext === 'function') {
-            bridge.selectContext(dirPath);
-          } else {
-            refreshData();
-          }
+          handleSelectContext(dirPath);
         },
-        onSync: refreshData
+        onSync: () => refreshData()
       };
       if (bridge) {
         if (typeof bridge.viewRawMarkdown === 'function') {
@@ -270,6 +340,21 @@
       }
       renderUI();
     },
+    selectContext(dirPath) {
+      return handleSelectContext(dirPath);
+    },
+    refreshData(contextDirOverride) {
+      return refreshData(contextDirOverride);
+    },
+    getSelectedStageNum() {
+      return selectedStageNum;
+    },
+    getSelectedContextDir() {
+      return selectedContextDir;
+    },
+    getPipelineData() {
+      return pipelineData;
+    },
     refresh() {
       renderUI();
     },
@@ -310,10 +395,13 @@
     }
     refreshData();
     pollInterval = setInterval(() => {
+      if (inFlightPollCount > 0) {
+        return;
+      }
       if (typeof window.getSelection === 'function' && window.getSelection().toString().trim().length > 0) {
         return;
       }
-      refreshData();
+      refreshData(undefined, { isBackgroundPoll: true });
     }, 4000);
   }
 

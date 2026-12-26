@@ -520,7 +520,20 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
 
   const now = new Date().toISOString();
 
+  if (frontmatter.deliverable !== undefined) {
+    if (frontmatter.outputs === undefined) {
+      const legacyDeliv = frontmatter.deliverable;
+      frontmatter.outputs = Array.isArray(legacyDeliv)
+        ? legacyDeliv.map(String)
+        : (legacyDeliv ? [String(legacyDeliv)] : []);
+    }
+    delete frontmatter.deliverable;
+  }
+
   if (isStatusOmitted) {
+    if ((outputs !== null && outputs !== undefined) || options.mirrorTo !== undefined) {
+      throw new Error("CRITICAL: 'status' argument is required when updating 'outputs' or 'mirror_to'.");
+    }
     const existingStatus = String(frontmatter.status ?? '');
     frontmatter.conversation_id = validatedConversationId;
     frontmatter.updated_at = now;
@@ -544,8 +557,7 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
 
   const normalizedOutputs = normalizeOutputs(outputs);
 
-  const rawExisting = frontmatter.outputs !== undefined ? frontmatter.outputs : frontmatter.deliverable;
-  delete frontmatter.deliverable;
+  const rawExisting = frontmatter.outputs;
   const existingOutputs = Array.isArray(rawExisting)
     ? rawExisting.map(String)
     : (rawExisting ? [String(rawExisting)] : []);
@@ -561,6 +573,11 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
   }
 
   const mergedOutputs = mergeOutputDeclarations(existingOutputs, normalizedOutputs);
+  const mapAgainstMerged = (subset) => subset.map((upd) => {
+    if (parseInputEntry(upd).name !== null) return upd;
+    const bound = mergedOutputs.find((m) => parseInputEntry(m).name === upd);
+    return bound || upd;
+  });
 
   let verifiedPaths = null;
   if (parsedStatus.state === 'completed') {
@@ -570,7 +587,9 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
     frontmatter.outputs = mergedOutputs;
   } else if (parsedStatus.state === 'awaiting_review') {
     if (normalizedOutputs !== null && normalizedOutputs.length > 0) {
-      verifiedPaths = verifyOutputFiles(resolvedDir, normalizedOutputs);
+      verifiedPaths = verifyOutputFiles(resolvedDir, mapAgainstMerged(normalizedOutputs));
+    } else if (mergedOutputs.length > 0 && nodeType === 'agent') {
+      verifiedPaths = verifyOutputFiles(resolvedDir, mergedOutputs);
     }
     frontmatter.outputs = mergedOutputs;
   } else {
@@ -581,7 +600,7 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
   if (options.mirrorTo !== undefined) {
     if (verifiedPaths === null) {
       const toVerify = (normalizedOutputs !== null && normalizedOutputs.length > 0)
-        ? normalizedOutputs
+        ? mapAgainstMerged(normalizedOutputs)
         : mergedOutputs;
       verifiedPaths = verifyOutputFiles(resolvedDir, toVerify);
     }
@@ -832,15 +851,32 @@ function statusMatchesExpected(actualStatus, expectedStatus) {
  * @param {string[]} expectedList
  * @returns {boolean}
  */
+function singleOutputEntryMatches(outEntry, expVal) {
+  if (expVal === outEntry) return true;
+  const parsedOut = parseInputEntry(outEntry);
+  const parsedExp = parseInputEntry(expVal);
+  if (parsedOut.name !== null && parsedExp.name !== null) {
+    return parsedOut.name === parsedExp.name && parsedOut.rawPath === parsedExp.rawPath;
+  }
+  if (parsedExp.name !== null && parsedOut.name === null) {
+    return false;
+  }
+  const outLocal = parsedOut.name || parsedOut.rawPath;
+  return expVal === outLocal || expVal === parsedOut.rawPath;
+}
+
 function outputsMatchExpected(outputs, expectedList) {
-  return expectedList.length === outputs.length && expectedList.every((val, idx) => {
-    if (val === outputs[idx]) return true;
-    const parsedOut = parseInputEntry(outputs[idx]);
-    const parsedExp = parseInputEntry(val);
-    const outLocal = parsedOut.name || parsedOut.rawPath;
-    const expLocal = parsedExp.name || parsedExp.rawPath;
-    return val === outLocal || val === parsedOut.rawPath || expLocal === outLocal;
-  });
+  if (expectedList.length !== outputs.length) return false;
+  if (expectedList.every((val, idx) => singleOutputEntryMatches(outputs[idx], val))) {
+    return true;
+  }
+  const remaining = outputs.slice();
+  for (const val of expectedList) {
+    const matchIdx = remaining.findIndex((cand) => singleOutputEntryMatches(cand, val));
+    if (matchIdx === -1) return false;
+    remaining.splice(matchIdx, 1);
+  }
+  return true;
 }
 
 /**
@@ -892,9 +928,16 @@ function inspectAgentOutputsForBatch(resolvedDir, outputsToCheck, requireOnDisk,
       }
     } else if (requireOnDisk) {
       if (localMatches.length === 0) {
-        const directTargetMatches = localPart !== null
-          ? expandPathPattern(resolvedDir, substitutePathVariables(targetPart, roots))
-          : [];
+        let directTargetMatches = [];
+        if (localPart !== null) {
+          const subTarget = substitutePathVariables(targetPart, roots);
+          const isTargetDir = subTarget.endsWith('/') || subTarget.endsWith('\\');
+          const absTarget = path.isAbsolute(subTarget) ? path.resolve(subTarget) : path.resolve(resolvedDir, subTarget);
+          const directProbe = isTargetDir ? path.join(absTarget, path.basename(localPattern)) : subTarget;
+          directTargetMatches = expandPathPattern(resolvedDir, directProbe).filter(
+            (m) => path.basename(m).toLowerCase() !== 'weave.md' && (!isTargetDir || path.resolve(m) !== path.resolve(absTarget))
+          );
+        }
         if (directTargetMatches.length === 0) {
           missingOutputs.push(displayLabel);
         }
@@ -1214,6 +1257,16 @@ export function weaveRead(targetDir, expectedOutputs = undefined, expectedStatus
       if (!matches) {
         throw new Error(`CRITICAL: Outputs mismatch. Expected '${JSON.stringify(expectedList)}', but weave.md defines '${JSON.stringify(outputs)}'.`);
       }
+      verifiedPaths = verifyOutputFiles(resolvedDir, outputs);
+    }
+  } else if (expectedStatus !== undefined && expectedStatus !== null && outputs.length > 0) {
+    let parsedActualState = null;
+    try {
+      parsedActualState = parseWeaveStatus(status).state;
+    } catch {
+      parsedActualState = null;
+    }
+    if (parsedActualState === 'completed' || (parsedActualState === 'awaiting_review' && type === 'agent')) {
       verifiedPaths = verifyOutputFiles(resolvedDir, outputs);
     }
   }

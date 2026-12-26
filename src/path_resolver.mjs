@@ -542,8 +542,7 @@ export function verifyOutputFiles(resolvedDir, outputs) {
         }
       } else {
         const src = localMatches[0];
-        const srcStat = fs.statSync(src);
-        const dest = (isTargetDir && srcStat.isFile()) ? path.join(absTarget, path.basename(src)) : absTarget;
+        const dest = isTargetDir ? path.join(absTarget, path.basename(src)) : absTarget;
         if (isWeaveManifestPath(dest)) {
           throw new Error(`CRITICAL: Promoted output target '${targetPart}' cannot overwrite a WeaveMX weave.md manifest.`);
         }

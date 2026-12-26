@@ -5,6 +5,7 @@
  * following arthurcavallari/antigravity-sidecar-kit conventions with safe fallbacks.
  */
 
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -302,4 +303,34 @@ export function serializeHostCssVariables(cssVariables) {
     pairs.push(`${key}: ${strVal};`);
   }
   return pairs.join(' ');
+}
+
+/**
+ * Injects a nonce-protected Content-Security-Policy `<meta>` tag and host theme seed block into `sidecars/panel/index.html`.
+ * @param {string} rawHtml
+ * @param {ReturnType<typeof resolveHostTheme>} [hostTheme]
+ * @param {string} [nonce]
+ * @returns {string}
+ */
+export function buildSidecarIndexHtml(rawHtml, hostTheme = resolveHostTheme(), nonce = undefined) {
+  if (typeof rawHtml !== 'string' || !rawHtml.trim()) {
+    throw new TypeError('CRITICAL: rawHtml must be a non-empty HTML string.');
+  }
+  const safeNonce = (typeof nonce === 'string' && /^[A-Za-z0-9_-]{16,}$/.test(nonce.trim()))
+    ? nonce.trim()
+    : randomBytes(16).toString('hex');
+  const resolvedTheme = hostTheme && typeof hostTheme === 'object' ? hostTheme : resolveHostTheme();
+  const inlineCss = serializeHostCssVariables(resolvedTheme.cssVariables);
+  const metaJson = JSON.stringify({
+    mode: resolvedTheme.mode || 'dark',
+    contrast: resolvedTheme.contrast || 'normal',
+    theme: resolvedTheme.theme || 'Onyx Dark'
+  })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+
+  const cspContent = `default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self' https://www.gstatic.com 'nonce-${safeNonce}';`;
+  const seedBlock = `<meta http-equiv="Content-Security-Policy" content="${cspContent}">\n  <style id="agy-host-theme-seed">:root { ${inlineCss} }</style>\n  <script id="agy-host-theme-meta" nonce="${safeNonce}">window.__WEAVEMX_HOST_THEME__ = ${metaJson};</script>\n  `;
+  return rawHtml.replace('<script>', `${seedBlock}<script nonce="${safeNonce}">`);
 }

@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isPathWithinRoot, resolveSafeMediaPath } from '../sidecars/panel/lib/input_verifier.mjs';
 import { executeStatusUpdate } from '../sidecars/panel/lib/status_tool.mjs';
+import { buildSidecarIndexHtml, resolveHostTheme } from '../sidecars/panel/lib/host_theme.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -156,4 +157,62 @@ test('Sidecar Security (#18) - resolveSafeMediaPath serves in-workspace media an
   } finally {
     fs.rmSync(tmpParent, { recursive: true, force: true });
   }
+});
+
+test('Sidecar Security (#41) - AgentPanel escapes frontmatter chip fields and standalone formatHumanLogBody fallback while preserving deliverable button chips', () => {
+  const agentPanelPath = path.join(REPO_ROOT, 'sidecars', 'panel', 'trackers', 'agent_panel.js');
+  const code = fs.readFileSync(agentPanelPath, 'utf8');
+  // Load without RuntimeTracker to verify standalone formatHumanLogBody fallback escaping
+  const standaloneCtx = { window: {}, console };
+  vm.createContext(standaloneCtx);
+  vm.runInContext(code, standaloneCtx);
+  const { AgentPanel } = standaloneCtx.window;
+
+  assert.match(AgentPanel.getShowrunnerChip({ total_acts: '<img src=x onerror=1>', total_segments: '<b>2</b>' }), /&lt;img src=x onerror=1&gt; Acts/);
+  assert.match(AgentPanel.getSourcerChip({ progress: '<svg onload=1>' }), /&lt;svg onload=1&gt; Verified/);
+  assert.match(AgentPanel.getAgentValueChip({ words: '<script>alert(1)</script>' }), /&lt;script&gt;alert\(1\)&lt;\/script&gt; words/);
+  assert.match(AgentPanel.formatHumanLogBody('<img src=x onerror="alert(9)">'), /&lt;img src=x onerror=&quot;alert\(9\)&quot;&gt;/);
+
+  AgentPanel.expandedCards.add('card_s1_writer');
+  const container = { innerHTML: '', querySelectorAll: () => [] };
+  AgentPanel.render(container, {
+    stages: [
+      {
+        num: 1,
+        name: 'Editorial',
+        nodes: [
+          {
+            type: 'agent',
+            id: 'writer',
+            name: 'writer',
+            frontmatter: { status: 'in_progress', outputs: [], words: '<img src=x onerror="alert(1)">' },
+            body: '<script>alert(2)</script>'
+          },
+          {
+            type: 'agent',
+            id: 'publisher',
+            name: 'publisher',
+            frontmatter: { status: 'completed', outputs: ['article.md'] },
+            body: ''
+          }
+        ]
+      }
+    ]
+  });
+
+  assert.doesNotMatch(container.innerHTML, /<img\b/i);
+  assert.doesNotMatch(container.innerHTML, /<script\b/i);
+  assert.match(container.innerHTML, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt; words/);
+  assert.match(container.innerHTML, /data-deliverable-toggle="card_s1_publisher"/);
+});
+
+test('Sidecar Security (#41) - buildSidecarIndexHtml injects nonce-protected Content-Security-Policy and matching script nonces', () => {
+  const rawIndex = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'panel', 'index.html'), 'utf8');
+  const hostTheme = resolveHostTheme({ userSettings: { themeMode: 'dark' } }, null);
+  const rendered = buildSidecarIndexHtml(rawIndex, hostTheme, 'abcdef0123456789abcdef0123456789');
+
+  assert.match(rendered, /<meta http-equiv="Content-Security-Policy" content="[^"]*script-src 'self'[^']*'nonce-abcdef0123456789abcdef0123456789';"/);
+  assert.match(rendered, /<script id="agy-host-theme-meta" nonce="abcdef0123456789abcdef0123456789">/);
+  assert.match(rendered, /<script nonce="abcdef0123456789abcdef0123456789">\s*\(function\(\)/);
+  assert.throws(() => buildSidecarIndexHtml(''), /CRITICAL: rawHtml must be a non-empty HTML string/);
 });

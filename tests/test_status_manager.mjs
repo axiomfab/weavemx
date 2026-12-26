@@ -1155,3 +1155,57 @@ test('statusInit (Issue #36) - Failure & Default Paths: refuses reset without we
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('Sandbox Guards (Issue #43) - weaveInit(reset: true) refuses orchestrator roots, .git roots, and symlinks; worker weaveUpdate blocks uninitialized promotions and mirrorTo', () => {
+  const tmp = createTempDir();
+  const runDir = path.join(tmp, 'runs', 'show_43');
+  const stageDir = path.join(runDir, 'stage01_setup');
+  const agentDir = path.join(stageDir, 'agents', 'writer');
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  // 1. Refuses reset: true on orchestrator weave.md without wiping stage folders
+  statusInit(runDir, 'orchestrator', 'stage01_setup/in_progress');
+  assert.throws(
+    () => statusInit(runDir, { reset: true }),
+    /CRITICAL: Refusing to reset orchestrator weave\.md/
+  );
+  assert.equal(fs.existsSync(stageDir), true);
+
+  // 2. Refuses reset: true on directory containing .git
+  const repoDir = path.join(tmp, 'fake_repo');
+  fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
+  statusInit(repoDir, 'agent', 'initialized');
+  assert.throws(
+    () => statusInit(repoDir, { reset: true }),
+    /CRITICAL: Refusing to reset repository or filesystem root directory/
+  );
+  assert.equal(fs.existsSync(path.join(repoDir, '.git')), true);
+
+  // 3. Refuses reset: true on symlinked directory
+  statusInit(agentDir, 'agent', 'initialized', '.agent/agents/writer.md', null, ['draft.md: ${RUN_DIR}/01_draft.md']);
+  fs.writeFileSync(path.join(agentDir, 'draft.md'), '# Draft', 'utf-8');
+  const symLinkDir = path.join(tmp, 'agent_symlink');
+  fs.symlinkSync(agentDir, symLinkDir, 'dir');
+  assert.throws(
+    () => statusInit(symLinkDir, { reset: true }),
+    /CRITICAL: Refusing to reset symlinked directory/
+  );
+  assert.equal(fs.existsSync(path.join(agentDir, 'draft.md')), true);
+
+  // 4. Worker weaveUpdate blocks uninitialized <local>: <target> bindings and mirrorTo
+  assert.throws(
+    () => statusUpdate(agentDir, 'completed', 'Done', ['draft.md: ${RUN_DIR}/02_hijack.md']),
+    /CRITICAL: Agent weave_update cannot declare or modify promoted '<local>: <target>' output bindings/
+  );
+  assert.throws(
+    () => statusUpdate(agentDir, 'completed', 'Done', 'draft.md', { mirrorTo: path.join(tmp, 'mirror.md') }),
+    /CRITICAL: mirror_to in weave_update is restricted to orchestrator manifests/
+  );
+
+  // 5. Legitimate pre-initialized local output promotion still succeeds
+  const okUpdate = statusUpdate(agentDir, 'completed', 'Done', 'draft.md');
+  assert.equal(okUpdate.success, true);
+  assert.equal(fs.readFileSync(path.join(runDir, '01_draft.md'), 'utf-8'), '# Draft');
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

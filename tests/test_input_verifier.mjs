@@ -181,3 +181,47 @@ test('Git Worktree Media Resolution (Issue #34): resolveEffectiveWorkspace + res
   const mainMjs = fs.readFileSync(path.resolve(__dirname, '..', 'sidecars', 'panel', 'main.mjs'), 'utf-8');
   assert.match(mainMjs, /const effectiveWs = resolveEffectiveWorkspace\(ws,\s*contextDir\);[\s\S]*?resolveSafeMediaPath\(rawPath,\s*effectiveWs,\s*contextDir\)/);
 });
+
+test('Workspace Boundary Containment (Issue #42): resolveAgentOutputs and checkAgentInputs block ../ and absolute host reads outside workspaceRoot', () => {
+  const isolatedParent = path.join(testDir, 'issue42_sandbox');
+  const wsDir = path.join(isolatedParent, 'workspace');
+  const agentDir = path.join(wsDir, 'runs', 'ctx_1', 'stage01_draft', 'agents', 'writer');
+  const outsideSecret = path.join(isolatedParent, 'outside_secret.md');
+
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.writeFileSync(path.join(agentDir, 'draft.md'), '# Safe In-Workspace Draft', 'utf-8');
+  fs.writeFileSync(outsideSecret, 'TOP_SECRET_HOST_CONTENT', 'utf-8');
+
+  // Legitimate local output continues resolving normally
+  const safeRes = resolveAgentOutputs(agentDir, ['draft.md'], wsDir, 'ctx_1', 'stage01_draft');
+  assert.equal(safeRes.deliverableContent, '# Safe In-Workspace Draft');
+  assert.equal(safeRes.outputItems[0].exists, true);
+
+  // Relative traversal, wildcard traversal, and absolute paths outside wsDir must never be read
+  const blockedRel = resolveAgentOutputs(agentDir, ['../../../../../../outside_secret.md'], wsDir, 'ctx_1', 'stage01_draft');
+  assert.equal(blockedRel.deliverableContent, null);
+  assert.equal(blockedRel.outputItems[0].exists, false);
+  assert.equal(blockedRel.outputItems[0].filePath, null);
+
+  const blockedAbs = resolveAgentOutputs(agentDir, [outsideSecret], wsDir, 'ctx_1', 'stage01_draft');
+  assert.equal(blockedAbs.deliverableContent, null);
+  assert.equal(blockedAbs.outputItems[0].exists, false);
+
+  const blockedGlob = resolveAgentOutputs(agentDir, ['../../../../../../*.md'], wsDir, 'ctx_1', 'stage01_draft');
+  assert.equal(blockedGlob.deliverableContent, null);
+  assert.equal(blockedGlob.outputItems[0].exists, false);
+
+  // checkAgentInputs also refuses to leak existence/counts of files outside wsDir
+  const inputChecks = checkAgentInputs(
+    agentDir,
+    ['draft.md', '../../../../../../outside_secret.md', outsideSecret, '../../../../../../*.md'],
+    wsDir,
+    'ctx_1'
+  );
+  assert.equal(inputChecks[0].exists, true);
+  assert.equal(inputChecks[1].exists, false);
+  assert.equal(inputChecks[1].count, 0);
+  assert.equal(inputChecks[2].exists, false);
+  assert.equal(inputChecks[3].exists, false);
+  assert.equal(inputChecks[3].count, 0);
+});

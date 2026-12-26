@@ -93,7 +93,13 @@
       if (errRoot) {
         const msg = err && err.message ? err.message : 'Connection failed';
         errRoot.style.display = 'block';
-        errRoot.innerHTML = `<div class="weave-error-banner" role="alert"><span>Unable to sync pipeline (${escapeHtml(msg)}).</span><button type="button" class="agy-sync-btn" onclick="App.retrySync()"><span>Retry</span></button></div>`;
+        errRoot.innerHTML = `<div class="weave-error-banner" role="alert"><span>Unable to sync pipeline (${escapeHtml(msg)}).</span><button type="button" class="agy-sync-btn" data-retry-sync="true"><span>Retry</span></button></div>`;
+        if (typeof errRoot.querySelector === 'function') {
+          const retryBtn = errRoot.querySelector('[data-retry-sync]');
+          if (retryBtn && typeof retryBtn.addEventListener === 'function') {
+            retryBtn.addEventListener('click', () => window.App.retrySync());
+          }
+        }
       }
     }
   }
@@ -212,7 +218,7 @@
 
         const safeNum = Number(st.num);
         stepperHtml += `
-          <div class="weave-stepper-item flex-1 flex flex-col items-center group cursor-pointer text-center" role="button" tabindex="0" aria-pressed="${isSelected ? 'true' : 'false'}" onclick="App.selectStage(${safeNum})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();App.selectStage(${safeNum});}">
+          <div class="weave-stepper-item flex-1 flex flex-col items-center group cursor-pointer text-center" role="button" tabindex="0" aria-pressed="${isSelected ? 'true' : 'false'}" data-stage-select="${safeNum}">
             <div class="stage-dot ${dotClass}" title="${escapeHtml(st.tag || st.name)}"></div>
             <span class="mt-2 text-[11px] font-bold ${isSelected ? 'weave-stepper-title-active text-white' : 'weave-stepper-title text-slate-300'} text-center whitespace-nowrap">Stage ${safeNum}</span>
             <span class="text-[10px] text-slate-500 text-center truncate max-w-[70px]" title="${escapeHtml(st.name)}">${escapeHtml(st.name)}</span>
@@ -220,6 +226,22 @@
         `;
       }
       stepperRow.innerHTML = stepperHtml;
+      if (typeof stepperRow.querySelectorAll === 'function') {
+        stepperRow.querySelectorAll('[data-stage-select]').forEach((el) => {
+          const rawNum = typeof el.getAttribute === 'function' ? el.getAttribute('data-stage-select') : null;
+          const stageNum = Number(rawNum);
+          if (!Number.isFinite(stageNum)) return;
+          if (typeof el.addEventListener === 'function') {
+            el.addEventListener('click', () => window.App.selectStage(stageNum));
+            el.addEventListener('keydown', (event) => {
+              if (event && (event.key === 'Enter' || event.key === ' ')) {
+                if (typeof event.preventDefault === 'function') event.preventDefault();
+                window.App.selectStage(stageNum);
+              }
+            });
+          }
+        });
+      }
     }
 
     // Mount all discovered pipeline agents panel (filtered if a stage is selected)
@@ -252,7 +274,7 @@
       renderUI();
     },
     retrySync() {
-      refreshData();
+      return refreshData();
     },
     applyPayload: applyPipelinePayload,
     isPollingActive() {

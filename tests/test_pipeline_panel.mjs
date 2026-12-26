@@ -726,4 +726,104 @@ describe('Pipeline Panel Stage Evaluation', () => {
     assert.doesNotMatch(html, /<body[^>]*\btext-xs\b/);
     assert.doesNotMatch(extJs, /<body[^>]*\btext-xs\b/);
   });
+
+  it('Webview CSP Event Delegation (Issue #45): renders zero inline onclick/onkeydown attributes and wires click + keyboard listeners via addEventListener', async () => {
+    let stepperItems = [];
+    const stepperRow = {
+      _html: '',
+      get innerHTML() { return this._html; },
+      set innerHTML(val) {
+        this._html = val;
+        const matches = [...val.matchAll(/data-stage-select="(\d+)"/g)];
+        stepperItems = matches.map((m) => {
+          const listeners = {};
+          return {
+            stageNum: Number(m[1]),
+            listeners,
+            getAttribute(attr) { return attr === 'data-stage-select' ? m[1] : null; },
+            addEventListener(type, fn) { listeners[type] = fn; }
+          };
+        });
+      },
+      querySelectorAll(sel) {
+        return sel === '[data-stage-select]' ? stepperItems : [];
+      }
+    };
+
+    let retryListeners = {};
+    const errRoot = {
+      style: { display: 'none' },
+      innerHTML: '',
+      querySelector(sel) {
+        if (sel === '[data-retry-sync]' && this.innerHTML.includes('data-retry-sync')) {
+          return { addEventListener(type, fn) { retryListeners[type] = fn; } };
+        }
+        return null;
+      }
+    };
+
+    let lastFilteredStage = undefined;
+    let failFetch = false;
+    const elements = {
+      'stepper-root': { style: {} },
+      'stepper-track': { style: {} },
+      'stepper-line': { style: {} },
+      'stages-stepper-row': stepperRow,
+      'error-banner-root': errRoot,
+      'agents-root': { innerHTML: '', querySelectorAll: () => [] }
+    };
+    const ctx = {
+      window: {
+        fetch: async () => {
+          if (failFetch) throw new Error('offline');
+          return {
+            ok: true,
+            json: async () => ({
+              stages: {
+                1: { num: 1, name: 'Editorial', status: 'completed', isCompleted: true },
+                2: { num: 2, name: 'Publishing', status: 'in_progress', isCompleted: false }
+              },
+              stageList: [
+                { num: 1, name: 'Editorial', status: 'completed', isCompleted: true },
+                { num: 2, name: 'Publishing', status: 'in_progress', isCompleted: false }
+              ],
+              stageAgents: []
+            })
+          };
+        },
+        AgentPanel: {
+          collapsedStages: new Set(),
+          render(_c, _d, stageNum) { lastFilteredStage = stageNum; }
+        }
+      },
+      document: {
+        readyState: 'loading',
+        getElementById: (id) => elements[id] || null,
+        addEventListener() {}
+      },
+      console: { warn() {}, error() {} }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(readFileSync(resolve(__dirname, '..', 'sidecars', 'panel', 'app.js'), 'utf8'), ctx);
+
+    await ctx.window.App.retrySync();
+    assert.doesNotMatch(stepperRow.innerHTML, /\bonclick=/i);
+    assert.doesNotMatch(stepperRow.innerHTML, /\bonkeydown=/i);
+    assert.equal(stepperItems.length, 2);
+
+    // Click Stage 2 -> selects Stage 2; Space key on Stage 2 -> toggles off (null)
+    stepperItems[1].listeners.click();
+    assert.equal(lastFilteredStage, 2);
+    let prevented = false;
+    stepperItems[1].listeners.keydown({ key: ' ', preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(lastFilteredStage, null);
+
+    // Trigger error banner -> verify zero inline onclick and functional retry click listener
+    failFetch = true;
+    await ctx.window.App.retrySync();
+    assert.equal(errRoot.style.display, 'block');
+    assert.doesNotMatch(errRoot.innerHTML, /\bonclick=/i);
+    assert.equal(typeof retryListeners.click, 'function');
+  });
 });

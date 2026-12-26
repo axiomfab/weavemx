@@ -25,6 +25,7 @@
 
 1. **Step 0 — Turn-1 Pre-Flight Verification**:
    Call `weave_verify`: `{"dir": "<absolute_working_directory>"}`. `weave_verify` substitutes explicit `${PROJECT_DIR}`, `${RUN_DIR}`, and `${AGENT_DIR}` variables and resolves relative/wildcard entries strictly against your CWD, returning `Resolved paths` and `Pending inputs`.
+   - **`Resolved paths` Only (Inputs Are Not Copied into CWD)**: Declared `inputs` (including `<alias>: <path>` bindings such as `draft.md: ${RUN_DIR}/01_draft.md`) are **not** copied into `.`—always pass the exact absolute path returned under `Resolved paths` to `{{READ_TOOL}}` rather than `<cwd>/<alias>`.
    - **Task-Level Fail Fast**: Verify every input required for your **current** task is in `Resolved paths`. If missing or still in `Pending inputs`, **HALT immediately and report the error**—never search for missing files.
    - **Wakeup from `waiting/...`**: On {{WEAVE_AGENT_WAKEUP_TRIGGER}} after `waiting/...`, call `weave_verify` first to resolve newly produced peer inputs.
 2. **Task Progress Updates**:

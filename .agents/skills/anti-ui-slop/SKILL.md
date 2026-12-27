@@ -36,22 +36,16 @@ Use the product brief, existing UI, components, and local design system to make 
 
 Read the brief, existing UI, components, tokens, and constraints before designing. They always outrank this skill. Keep familiar interaction conventions and make the product's own objects, workflow, and priorities visually clear. Do not add novelty for its own sake.
 
-## Load one playbook
+## Playbooks
 
-Choose at most one file for the current request:
+- Explicit interface audit: `reference/audit.md`
+- New interfaces, dashboards, polish, distillation, or native iOS work: work directly from the product's existing components, design tokens, hierarchy, and required loading, empty, error, success, disabled, and recovery states without loading additional playbooks.
 
-- New interface or major redesign: `reference/new-work.md`
-- Product or dashboard work: `reference/operate.md`
-- Refinement and polish: `reference/polish.md`
-- Simplification or distillation: `reference/distill.md`
-- Explicit audit: `reference/audit.md`
-- Native iOS work: `reference/ios.md`
-
-Do not load a second playbook. Apply judgment rather than treating its examples as a checklist.
+Apply judgment rather than treating examples as a mechanical checklist.
 
 ## Optional Uizze evidence
 
-Read `references/uizze-reference-policy.md` before using the paid MCP. It exposes exactly `find_ui_references` and `find_ui_materials`. Use them only when a concrete unresolved visual or material question would benefit from evidence. If they return nothing, continue silently.
+When the paid UIZZE MCP is connected, it exposes `find_ui_references` and `find_ui_materials`. Use them only when a concrete unresolved visual or material question would benefit from evidence. If they return nothing, continue silently.
 
 ## Finish
 

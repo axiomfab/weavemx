@@ -178,7 +178,7 @@ Every run is scoped to `runs/<context_slug>/`.
 ## Agents
 
 ### <Role 1> Agent: `<role1>_<item_id>`
-* **Instructions**: [stage<N>_<role1>.md](.agent/agents/stage<N>_<role1>.md)
+* **Instructions**: `.agent/agents/stage<N>_<role1>.md`
 * **Working Directory**: `${RUN_DIR}/stage<NN>_<slug>/agents/<role1>_<item_id>/`
 * **Inputs**:
   - `<prior_output>.md: ${RUN_DIR}/<NN_prev>_<prior_output>.md`

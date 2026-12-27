@@ -6,7 +6,7 @@ Extract the approved alt-text visual prompt from `01_draft.md` and generate `02_
 ## Agents
 
 ### Illustrator Agent: `illustrator`
-* **Instructions**: [stage2_illustrator.md](.agent/agents/stage2_illustrator.md)
+* **Instructions**: `.agent/agents/stage2_illustrator.md`
 * **Working Directory**: `${RUN_DIR}/stage02_publishing/agents/illustrator/`
 * **Inputs**:
   - `draft.md: ${RUN_DIR}/01_draft.md`

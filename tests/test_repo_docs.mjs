@@ -294,3 +294,58 @@ test('Repository Hygiene (Issue #57) - relocates docs-ascii.md to .agents/rules/
     .filter(l => l && !l.startsWith('#'));
   assert.equal(new Set(gitignoreLines).size, gitignoreLines.length, '.gitignore must not contain duplicate entries');
 });
+
+test('Examples Links, Sidecar Kit Optional Assets & Anti-UI-Slop Playbooks (Issue #83)', async () => {
+  // 1. Recursively check all relative Markdown links across examples/**/*.md (excluding images intended as runtime outputs like ./02_illustration.png inside inline code/fences)
+  function collectMarkdownFiles(dirPath) {
+    const results = [];
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      const abs = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        results.push(...collectMarkdownFiles(abs));
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        results.push(abs);
+      }
+    }
+    return results;
+  }
+
+  const exampleMdFiles = collectMarkdownFiles(path.join(REPO_ROOT, 'examples'));
+  assert.ok(exampleMdFiles.length >= 8, 'Expected KidsWiki example Markdown files under examples/');
+  for (const mdPath of exampleMdFiles) {
+    const raw = fs.readFileSync(mdPath, 'utf8');
+    const outsideCode = raw.replace(/(`{3,})[\s\S]*?\1/g, '').replace(/`[^`\n]+`/g, '');
+    const linkRegex = /(?<!!)\[[^\]]+\]\(([^)]+)\)/g;
+    let m;
+    while ((m = linkRegex.exec(outsideCode)) !== null) {
+      const target = m[1].trim();
+      if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) continue;
+      const cleanRel = target.split('#')[0];
+      const resolved = path.resolve(path.dirname(mdPath), cleanRel);
+      assert.equal(
+        fs.existsSync(resolved),
+        true,
+        `Broken relative Markdown link '${target}' in ${path.relative(REPO_ROOT, mdPath)}`
+      );
+    }
+  }
+
+  // 2. Importing .agents/references/antigravity-sidecar-kit/lib/ui.mjs succeeds without ENOENT when optional UI asset files are absent
+  const uiMod = await import('../.agents/references/antigravity-sidecar-kit/lib/ui.mjs');
+  assert.equal(Array.isArray(uiMod.ALL_AGY_UI_MODULES), true);
+  assert.equal(typeof uiMod.buildAgyUiCss('all'), 'string');
+  assert.match(uiMod.buildAgyUiJs('core'), /enabledModules/);
+
+  // 3. Every reference/*.md or references/*.md path mentioned in .agents/skills/anti-ui-slop/SKILL.md exists on disk
+  const antiSlopDir = path.join(REPO_ROOT, '.agents', 'skills', 'anti-ui-slop');
+  const antiSlopSkill = fs.readFileSync(path.join(antiSlopDir, 'SKILL.md'), 'utf8');
+  const refMatches = [...antiSlopSkill.matchAll(/\breferences?\/[A-Za-z0-9_.-]+\.md\b/g)].map((hit) => hit[0]);
+  assert.ok(refMatches.includes('reference/audit.md'));
+  for (const relRef of refMatches) {
+    assert.equal(
+      fs.existsSync(path.join(antiSlopDir, relRef)),
+      true,
+      `Missing reference file '${relRef}' referenced in .agents/skills/anti-ui-slop/SKILL.md`
+    );
+  }
+});

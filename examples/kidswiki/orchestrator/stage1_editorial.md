@@ -6,13 +6,13 @@ Draft an age-calibrated KidsWiki article with an embedded illustration placehold
 ## Agents
 
 ### Writer Agent: `writer`
-* **Instructions**: [stage1_writer.md](.agent/agents/stage1_writer.md)
+* **Instructions**: `.agent/agents/stage1_writer.md`
 * **Working Directory**: `${RUN_DIR}/stage01_editorial/agents/writer/`
 * **Outputs**:
   - `draft.md: ${RUN_DIR}/01_draft.md`
 
 ### Fact Checker Agent: `fact_checker`
-* **Instructions**: [stage1_fact_checker.md](.agent/agents/stage1_fact_checker.md)
+* **Instructions**: `.agent/agents/stage1_fact_checker.md`
 * **Working Directory**: `${RUN_DIR}/stage01_editorial/agents/fact_checker/`
 * **Inputs**:
   - `../writer/draft.md`
@@ -20,7 +20,7 @@ Draft an age-calibrated KidsWiki article with an embedded illustration placehold
   - `fact_audit.md`
 
 ### Age Checker Agent: `age_checker`
-* **Instructions**: [stage1_age_checker.md](.agent/agents/stage1_age_checker.md)
+* **Instructions**: `.agent/agents/stage1_age_checker.md`
 * **Working Directory**: `${RUN_DIR}/stage01_editorial/agents/age_checker/`
 * **Inputs**:
   - `../writer/draft.md`

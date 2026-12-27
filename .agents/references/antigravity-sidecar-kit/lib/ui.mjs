@@ -3,7 +3,7 @@
  * Reads and caches per-module CSS and JS assets from lib/ui/<module>/.
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,8 +29,13 @@ const MODULE_JS_FILES = {
   surfaces: ['surfaces.js'],
 };
 
-const readCss = (mod) => readFileSync(join(UI_ROOT, mod, `${mod}.css`), 'utf8');
-const readJs = (mod) => (MODULE_JS_FILES[mod] || []).map((f) => readFileSync(join(UI_ROOT, mod, f), 'utf8')).join('\n');
+const readOptionalAsset = (assetPath) => (existsSync(assetPath) ? readFileSync(assetPath, 'utf8') : '');
+const readCss = (mod) => readOptionalAsset(join(UI_ROOT, mod, `${mod}.css`));
+const readJs = (mod) =>
+  (MODULE_JS_FILES[mod] || [])
+    .map((f) => readOptionalAsset(join(UI_ROOT, mod, f)))
+    .filter(Boolean)
+    .join('\n');
 
 export const AGY_UI_CSS_MODULES = Object.freeze(Object.fromEntries(ALL_AGY_UI_MODULES.map((m) => [m, readCss(m)])));
 export const AGY_UI_JS_MODULES = Object.freeze(Object.fromEntries(ALL_AGY_UI_MODULES.map((m) => [m, readJs(m)])));

@@ -42,7 +42,22 @@ export function executeStatusUpdate(params, workspaceRoot) {
   if (mode !== 'append' && mode !== 'overwrite') throw new TypeError(`CRITICAL: mode must be 'append' or 'overwrite', got '${mode}'`);
   if (!workspaceRoot || typeof workspaceRoot !== 'string') throw new TypeError('CRITICAL: workspaceRoot parameter is required and must be a string');
 
-  const baseDir = fs.existsSync(path.join(workspaceRoot, 'runs')) ? 'runs' : 'output';
+  const runsCandidateRoot = path.resolve(workspaceRoot, 'runs');
+  const outputCandidateRoot = path.resolve(workspaceRoot, 'output');
+  let baseDir;
+  if (
+    isPathWithinRoot(path.resolve(runsCandidateRoot, show), runsCandidateRoot, false) &&
+    fs.existsSync(path.resolve(runsCandidateRoot, show))
+  ) {
+    baseDir = 'runs';
+  } else if (
+    isPathWithinRoot(path.resolve(outputCandidateRoot, show), outputCandidateRoot, false) &&
+    fs.existsSync(path.resolve(outputCandidateRoot, show))
+  ) {
+    baseDir = 'output';
+  } else {
+    baseDir = fs.existsSync(runsCandidateRoot) ? 'runs' : 'output';
+  }
   const baseRoot = path.resolve(workspaceRoot, baseDir);
   const showRoot = path.resolve(baseRoot, show);
   if (!isPathWithinRoot(showRoot, baseRoot, false)) {
@@ -96,16 +111,26 @@ export function executeStatusUpdate(params, workspaceRoot) {
   }
 
   if (status !== undefined) {
-    if (typeof status !== 'string') throw new TypeError('CRITICAL: status must be a string if provided');
+    if (typeof status !== 'string' || !status.trim()) {
+      throw new TypeError('CRITICAL: status must be a non-empty string if provided');
+    }
     if (/[\r\n]/.test(status)) throw new TypeError('CRITICAL: status must not contain newlines');
-    currentFm.status = status;
+    currentFm.status = status.trim();
   } else if (!currentFm.status) {
     currentFm.status = 'in_progress';
   }
+  const isValidMetaScalar = (v) =>
+    v === null ||
+    typeof v === 'boolean' ||
+    (typeof v === 'number' && Number.isFinite(v)) ||
+    (typeof v === 'string' && !/[\r\n]/.test(v));
   if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
     for (const [metaKey, metaVal] of Object.entries(metadata)) {
       if (!SAFE_FM_KEY_REGEX.test(metaKey) || FORBIDDEN_FM_KEYS.has(metaKey)) {
         throw new Error(`CRITICAL: Invalid metadata key '${metaKey}'`);
+      }
+      if (!isValidMetaScalar(metaVal) && !(Array.isArray(metaVal) && metaVal.every(isValidMetaScalar))) {
+        throw new TypeError(`CRITICAL: Invalid metadata value for key '${metaKey}'; expected primitive or array of primitives`);
       }
       currentFm[metaKey] = metaVal;
     }
@@ -126,12 +151,30 @@ export function executeStatusUpdate(params, workspaceRoot) {
   return { filePath, frontmatter: currentFm, body: finalBody };
 }
 
+const MAX_AGENTS_SCAN_DEPTH = 12;
+
+function isDirOrLinkedDirInRoot(parentDir, dirent, rootBound) {
+  const full = path.join(parentDir, dirent.name);
+  if (!isPathWithinRoot(full, rootBound, false)) return false;
+  if (dirent.isDirectory()) return true;
+  if (dirent.isSymbolicLink()) {
+    try {
+      return fs.statSync(full).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName, containmentRoot = null) {
   const resolvedAgentsDir = path.resolve(agentsDir);
   const effectiveRoot = containmentRoot ? path.resolve(containmentRoot) : resolvedAgentsDir;
   if (!isPathWithinRoot(resolvedAgentsDir, effectiveRoot, true)) {
     return {};
   }
+
+  const activeRealAncestors = new Set();
 
   function isSafeStatusFile(candidateFile) {
     return !fs.lstatSync(candidateFile, { throwIfNoEntry: false })?.isSymbolicLink() &&
@@ -150,118 +193,132 @@ function scanAgentsDir(agentsDir, workspaceRoot, showDir, stageName, containment
     return 0;
   }
 
-  function scanDir(dir, rel = '') {
-    const weaveFile = path.join(dir, 'weave.md');
-    const legacyStatusFile = path.join(dir, 'status.md');
-    const statusFile = isSafeStatusFile(weaveFile)
-      ? weaveFile
-      : (isSafeStatusFile(legacyStatusFile) ? legacyStatusFile : null);
-    if (rel && statusFile) {
-      const raw = fs.readFileSync(statusFile, 'utf-8');
-      const parsed = parseFrontmatter(raw);
-      const fm = parsed.frontmatter;
-      if (fm && (!fm.type || fm.type === 'agent')) {
-        const rawOut = fm.outputs !== undefined ? fm.outputs : fm.deliverable;
-        const { deliverableContent, outputItems } = resolveAgentOutputs(dir, rawOut, workspaceRoot, showDir, stageName);
-        const inputStatuses = Array.isArray(fm.inputs) ? checkAgentInputs(dir, fm.inputs, workspaceRoot, showDir) : [];
-        let createdAt = 0;
-        try {
-          const stat = fs.statSync(statusFile);
-          const dirStat = fs.statSync(dir);
-          const candidates = [stat.birthtimeMs, dirStat.birthtimeMs, stat.ctimeMs, dirStat.ctimeMs].filter(t => typeof t === 'number' && t > 0);
-          createdAt = candidates.length > 0 ? Math.min(...candidates) : 0;
-        } catch {
-          // fallback
-        }
-        return {
-          type: 'agent',
-          id: rel.replace(/\//g, '_'),
-          relPath: rel,
-          name: path.basename(dir),
-          filename: path.basename(statusFile),
-          frontmatter: fm,
-          body: parsed.body.trim(),
-          deliverableContent,
-          outputItems,
-          statusContent: raw,
-          inputStatuses,
-          createdAt
-        };
-      }
+  function scanDir(dir, rel = '', depth = 0) {
+    if (depth > MAX_AGENTS_SCAN_DEPTH) return null;
+    let realDir;
+    try {
+      realDir = fs.realpathSync(dir);
+    } catch {
+      return null;
     }
+    if (activeRealAncestors.has(realDir)) return null;
+    activeRealAncestors.add(realDir);
 
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    const children = [];
+    try {
+      const weaveFile = path.join(dir, 'weave.md');
+      const legacyStatusFile = path.join(dir, 'status.md');
+      const statusFile = isSafeStatusFile(weaveFile)
+        ? weaveFile
+        : (isSafeStatusFile(legacyStatusFile) ? legacyStatusFile : null);
+      if (rel && statusFile) {
+        const raw = fs.readFileSync(statusFile, 'utf-8');
+        const parsed = parseFrontmatter(raw);
+        const fm = parsed.frontmatter;
+        if (fm && (!fm.type || fm.type === 'agent')) {
+          const rawOut = fm.outputs !== undefined ? fm.outputs : fm.deliverable;
+          const { deliverableContent, outputItems } = resolveAgentOutputs(dir, rawOut, workspaceRoot, showDir, stageName);
+          const inputStatuses = Array.isArray(fm.inputs) ? checkAgentInputs(dir, fm.inputs, workspaceRoot, showDir) : [];
+          let createdAt = 0;
+          try {
+            const stat = fs.statSync(statusFile);
+            const dirStat = fs.statSync(dir);
+            const candidates = [stat.birthtimeMs, dirStat.birthtimeMs, stat.ctimeMs, dirStat.ctimeMs].filter(t => typeof t === 'number' && t > 0);
+            createdAt = candidates.length > 0 ? Math.min(...candidates) : 0;
+          } catch {
+            // fallback
+          }
+          return {
+            type: 'agent',
+            id: rel.replace(/\//g, '_'),
+            relPath: rel,
+            name: path.basename(dir),
+            filename: path.basename(statusFile),
+            frontmatter: fm,
+            body: parsed.body.trim(),
+            deliverableContent,
+            outputItems,
+            statusContent: raw,
+            inputStatuses,
+            createdAt
+          };
+        }
+      }
 
-    if (!rel) {
-      for (const ent of entries) {
-        if (ent.isFile() && ent.name.endsWith('.md') && ent.name !== 'weave.md' && ent.name !== 'status.md') {
-          const filePath = path.join(dir, ent.name);
-          if (!isSafeStatusFile(filePath)) continue;
-          const raw = fs.readFileSync(filePath, 'utf-8');
-          const parsed = parseFrontmatter(raw);
-          const fm = parsed.frontmatter;
-          if (fm && (fm.type === 'agent' || fm.status)) {
-            const key = path.basename(ent.name, '.md');
-            const rawOut = fm.outputs !== undefined ? fm.outputs : fm.deliverable;
-            const { deliverableContent, outputItems } = resolveAgentOutputs(dir, rawOut, workspaceRoot, showDir, stageName);
-            let createdAt = 0;
-            try {
-              const stat = fs.statSync(filePath);
-              createdAt = stat.birthtimeMs || stat.ctimeMs || 0;
-            } catch {
-              // fallback
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const children = [];
+
+      if (!rel) {
+        for (const ent of entries) {
+          if (ent.isFile() && ent.name.endsWith('.md') && ent.name !== 'weave.md' && ent.name !== 'status.md') {
+            const filePath = path.join(dir, ent.name);
+            if (!isSafeStatusFile(filePath)) continue;
+            const raw = fs.readFileSync(filePath, 'utf-8');
+            const parsed = parseFrontmatter(raw);
+            const fm = parsed.frontmatter;
+            if (fm && (fm.type === 'agent' || fm.status)) {
+              const key = path.basename(ent.name, '.md');
+              const rawOut = fm.outputs !== undefined ? fm.outputs : fm.deliverable;
+              const { deliverableContent, outputItems } = resolveAgentOutputs(dir, rawOut, workspaceRoot, showDir, stageName);
+              let createdAt = 0;
+              try {
+                const stat = fs.statSync(filePath);
+                createdAt = stat.birthtimeMs || stat.ctimeMs || 0;
+              } catch {
+                // fallback
+              }
+              children.push({
+                type: 'agent',
+                id: key,
+                relPath: key,
+                name: key,
+                filename: ent.name,
+                frontmatter: fm,
+                body: parsed.body.trim(),
+                deliverableContent,
+                outputItems,
+                statusContent: raw,
+                createdAt
+              });
             }
-            children.push({
-              type: 'agent',
-              id: key,
-              relPath: key,
-              name: key,
-              filename: ent.name,
-              frontmatter: fm,
-              body: parsed.body.trim(),
-              deliverableContent,
-              outputItems,
-              statusContent: raw,
-              createdAt
-            });
           }
         }
       }
-    }
 
-    for (const ent of entries) {
-      if (ent.isDirectory()) {
-        const subDir = path.join(dir, ent.name);
-        if (!isPathWithinRoot(subDir, resolvedAgentsDir, false) || !isPathWithinRoot(subDir, effectiveRoot, false)) {
-          continue;
+      for (const ent of entries) {
+        if (isDirOrLinkedDirInRoot(dir, ent, effectiveRoot)) {
+          const subDir = path.join(dir, ent.name);
+          if (!isPathWithinRoot(subDir, resolvedAgentsDir, false)) {
+            continue;
+          }
+          const subRel = rel ? `${rel}/${ent.name}` : ent.name;
+          const child = scanDir(subDir, subRel, depth + 1);
+          if (child) children.push(child);
         }
-        const subRel = rel ? `${rel}/${ent.name}` : ent.name;
-        const child = scanDir(subDir, subRel);
-        if (child) children.push(child);
       }
+
+      if (children.length === 0) return null;
+      children.sort((a, b) => {
+        const ta = getNodeTime(a);
+        const tb = getNodeTime(b);
+        if (ta && tb && ta !== tb) return ta - tb;
+        return (a.name || a.id).localeCompare(b.name || b.id);
+      });
+      if (!rel) return children;
+
+      return {
+        type: 'group',
+        id: rel.replace(/\//g, '_'),
+        relPath: rel,
+        name: path.basename(dir),
+        children,
+        createdAt: getNodeTime({ children })
+      };
+    } finally {
+      activeRealAncestors.delete(realDir);
     }
-
-    if (children.length === 0) return null;
-    children.sort((a, b) => {
-      const ta = getNodeTime(a);
-      const tb = getNodeTime(b);
-      if (ta && tb && ta !== tb) return ta - tb;
-      return (a.name || a.id).localeCompare(b.name || b.id);
-    });
-    if (!rel) return children;
-
-    return {
-      type: 'group',
-      id: rel.replace(/\//g, '_'),
-      relPath: rel,
-      name: path.basename(dir),
-      children,
-      createdAt: getNodeTime({ children })
-    };
   }
 
-  const rootNodes = (scanDir(agentsDir) || []).sort((a, b) => {
+  const rootNodes = (scanDir(agentsDir, '', 0) || []).sort((a, b) => {
     const ta = getNodeTime(a);
     const tb = getNodeTime(b);
     if (ta && tb && ta !== tb) return ta - tb;
@@ -341,10 +398,13 @@ export function readAllStagesAgents(showDir, workspaceRoot) {
   if (!fs.existsSync(showFullPath)) {
     return [];
   }
+  const containmentRoot = isPathWithinRoot(showFullPath, workspaceRoot, false)
+    ? path.resolve(workspaceRoot)
+    : path.resolve(showFullPath);
 
-  const STAGE_REGEX = /^stage(\d{2})_(.+)$/i;
+  const STAGE_REGEX = /^stage(\d{2})_([^\s/\\]+)$/i;
   const entries = fs.readdirSync(showFullPath, { withFileTypes: true })
-    .filter(d => d.isDirectory() && STAGE_REGEX.test(d.name))
+    .filter(d => isDirOrLinkedDirInRoot(showFullPath, d, containmentRoot) && STAGE_REGEX.test(d.name))
     .map(d => {
       const match = d.name.match(STAGE_REGEX);
       const num = parseInt(match[1], 10);

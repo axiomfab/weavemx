@@ -282,3 +282,33 @@ test('Input Verifier Resilience, Bounded Text Previews, SVG Binary Summary & Asy
   assert.equal(cappedAuto.headers['Content-Range'], 'bytes 0-7/20');
 });
 
+test('Variable Substitution, Promoted Output Fallback & In-Context Relative Media Paths (Issue #78)', () => {
+  const ws78 = path.join(testDir, 'issue78_ws');
+  const run78 = path.join(ws78, 'runs', 'show_78');
+  const s1Dir = path.join(run78, 'stage01_art');
+  const s2Dir = path.join(run78, 'stage02_pub');
+  const agent78 = path.join(s2Dir, 'agents', 'publisher');
+  fs.mkdirSync(s1Dir, { recursive: true });
+  fs.mkdirSync(agent78, { recursive: true });
+
+  // Promoted output exists ONLY at ${RUN_DIR}/02_final.md (local copy absent)
+  fs.writeFileSync(path.join(run78, '02_final.md'), '# Promoted Final Deliverable', 'utf-8');
+  const bannerPath = path.join(s1Dir, 'banner.png');
+  fs.writeFileSync(bannerPath, 'PNG_BANNER', 'utf-8');
+
+  // 1. resolveAgentOutputs substitutes ${RUN_DIR} directly and falls back from <local> to promoted <target>
+  const directVarRes = resolveAgentOutputs(agent78, ['${RUN_DIR}/02_final.md'], ws78, 'show_78', 'stage02_pub');
+  assert.equal(directVarRes.outputItems[0].exists, true);
+  assert.equal(directVarRes.deliverableContent, '# Promoted Final Deliverable');
+
+  const boundFallbackRes = resolveAgentOutputs(agent78, ['final.md: ${RUN_DIR}/02_final.md'], ws78, 'show_78', 'stage02_pub');
+  assert.equal(boundFallbackRes.outputItems[0].exists, true);
+  assert.equal(boundFallbackRes.outputItems[0].name, 'final.md');
+  assert.equal(boundFallbackRes.deliverableContent, '# Promoted Final Deliverable');
+
+  // 2. resolveSafeMediaPath resolves valid '../stage01_art/banner.png' inside safeContextDir without false FORBIDDEN_PATH
+  const resolvedBanner = resolveSafeMediaPath('../stage01_art/banner.png', ws78, run78);
+  assert.equal(resolvedBanner, bannerPath);
+  assert.equal(resolveSafeMediaPath('../stage01_art/missing.png', ws78, run78), null);
+});
+

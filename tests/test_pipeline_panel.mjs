@@ -909,4 +909,37 @@ describe('Pipeline Panel Stage Evaluation', () => {
       rmSync(unverifiedOut, { recursive: true, force: true });
     }
   });
+
+  it('Pre-Provisioned Stage Activity & Stage weave.md Precedence (Issue #78): initialized-only future stages do not jump activeStageNum and .md files do not override stage in_progress/blocked', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'weavemx-issue78-pipe-'));
+    try {
+      const showDir = join(tmp, 'runs', 'show_preprov');
+      mkdirSync(join(showDir, 'stage01_setup', 'agents', 'writer'), { recursive: true });
+      mkdirSync(join(showDir, 'stage02_review', 'agents', 'critic'), { recursive: true });
+      mkdirSync(join(showDir, 'stage03_publish', 'agents', 'pub'), { recursive: true });
+
+      // Bare in_progress orchestrator + stage 1 agent active + stage 2 & 3 pre-provisioned as initialized
+      writeFileSync(join(showDir, 'weave.md'), '---\ntype: "orchestrator"\nstatus: "in_progress"\n---\n', 'utf8');
+      writeFileSync(join(showDir, 'stage01_setup', 'agents', 'writer', 'weave.md'), '---\ntype: "agent"\nstatus: "in_progress"\n---\n', 'utf8');
+      writeFileSync(join(showDir, 'stage02_review', 'agents', 'critic', 'weave.md'), '---\ntype: "agent"\nstatus: "initialized"\n---\n', 'utf8');
+      writeFileSync(join(showDir, 'stage03_publish', 'agents', 'pub', 'weave.md'), '---\ntype: "agent"\nstatus: "initialized"\n---\n', 'utf8');
+
+      const res = evaluatePipelineStages(showDir);
+      assert.equal(res.activeStageNum, 1);
+      assert.equal(res.stages[1].status, 'in_progress');
+      assert.equal(res.stages[2].status, 'pending');
+      assert.equal(res.stages[3].status, 'pending');
+
+      // Heuristic fallback (no root weave.md): explicit stage weave.md status 'blocked' is NOT overridden by intermediate .md file
+      rmSync(join(showDir, 'weave.md'));
+      writeFileSync(join(showDir, 'stage01_setup', 'weave.md'), '---\nstatus: "blocked/api_error"\n---\nstatus: completed in body\n', 'utf8');
+      writeFileSync(join(showDir, 'stage01_setup', 'partial_notes.md'), '# Partial', 'utf8');
+
+      const fallbackRes = evaluatePipelineStages(showDir);
+      assert.equal(fallbackRes.stages[1].status, 'blocked');
+      assert.equal(fallbackRes.stages[1].isCompleted, false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

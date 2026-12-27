@@ -234,6 +234,10 @@ export function validateHarnessConfig(config) {
   assertPlainObject(config, 'config');
   assertClosedKeys(config, ALLOWED_TOP_KEYS, 'config');
 
+  if (config.$schema !== undefined) {
+    assertNonEmptyString(config.$schema, '$schema');
+  }
+
   assertNonEmptyString(config.id, 'id');
   if (!/^[a-z0-9][a-z0-9-]*$/.test(config.id)) {
     throw new Error(`CRITICAL: 'id' must be lowercase kebab-case, got '${config.id}'.`);
@@ -311,7 +315,10 @@ export function validateHarnessConfig(config) {
   assertNonEmptyString(config.mcp.serverName, 'mcp.serverName');
   if (config.mcp.style === 'wrapper') {
     assertNonEmptyString(config.mcp.wrapperTool, 'mcp.wrapperTool');
-  } else if (config.mcp.style === 'prefixed') {
+  } else if (config.mcp.wrapperTool !== undefined) {
+    assertNonEmptyString(config.mcp.wrapperTool, 'mcp.wrapperTool');
+  }
+  if (config.mcp.style === 'prefixed') {
     assertNonEmptyString(config.mcp.toolPrefix, 'mcp.toolPrefix');
   } else if (config.mcp.toolPrefix !== undefined && typeof config.mcp.toolPrefix !== 'string') {
     throw new TypeError("CRITICAL: 'mcp.toolPrefix' must be a string when provided.");
@@ -331,6 +338,8 @@ export function validateHarnessConfig(config) {
   if (config.revision.mode === 'resume') {
     assertNonEmptyString(config.tools.resume, 'tools.resume (required when revision.mode is "resume")');
     assertNonEmptyString(config.revision.handleKey, 'revision.handleKey (required when revision.mode is "resume")');
+  } else if (config.revision.handleKey !== undefined) {
+    assertNonEmptyString(config.revision.handleKey, 'revision.handleKey');
   }
 
   // agentFrontmatter
@@ -472,7 +481,7 @@ export function buildTemplateContext(config) {
   const isAgy = Boolean(config.agentFrontmatter?.agyFlags);
   const { targets, models, tools, mcp, revision } = config;
   const workerAgentsDir = targets.workerAgentsDir || targets.agentsDir;
-  const prefix = mcp.style === 'prefixed' ? mcp.toolPrefix : mcp.toolPrefix || '';
+  const prefix = mcp.style === 'prefixed' ? mcp.toolPrefix : '';
   const mcpToolRef = (toolName) =>
     mcp.style === 'wrapper' ? toolName : `${prefix}${toolName}`;
 
@@ -1853,15 +1862,18 @@ export function loadHarnessConfigs(harnessesDir, harnessId) {
  *   harnessId?: string,
  *   outDir?: string,
  *   checkOnly?: boolean,
+ *   dryRun?: boolean,
  *   eol?: '\n'|'\r\n'
  * }} options
  * @returns {{ harnesses: Array<{ id: string, outputDir: string, files: string[] }> }}
  */
-export function buildAdapters({ repoRoot, harnessId, outDir, checkOnly = false, eol }) {
+export function buildAdapters({ repoRoot, harnessId, outDir, checkOnly = false, dryRun = false, eol }) {
   assertNonEmptyString(repoRoot, 'repoRoot');
-  const adaptersRoot = path.join(repoRoot, 'adapters');
+  const absRepoRoot = path.resolve(repoRoot);
+  const adaptersRoot = path.join(absRepoRoot, 'adapters');
   const harnessesDir = path.join(adaptersRoot, 'harnesses');
   const templatesDir = path.join(adaptersRoot, 'templates');
+  const defaultDistRoot = path.join(absRepoRoot, 'dist', 'adapters');
 
   const configs = loadHarnessConfigs(harnessesDir, harnessId);
   const results = [];
@@ -1871,26 +1883,40 @@ export function buildAdapters({ repoRoot, harnessId, outDir, checkOnly = false, 
       ? harnessId
         ? path.resolve(outDir)
         : path.join(path.resolve(outDir), config.id)
-      : path.resolve(repoRoot, config.outputRoot || path.join('dist', 'adapters', config.id));
+      : path.resolve(absRepoRoot, config.outputRoot || path.join('dist', 'adapters', config.id));
 
     const renderedFiles = renderHarnessFiles(config, { templatesDir, eol });
     verifyGeneratedAdapter(config, renderedFiles);
+
+    const isDefaultDistTarget =
+      !outDir &&
+      config.outputRoot !== '.' &&
+      (targetRoot.startsWith(defaultDistRoot + path.sep) || targetRoot === path.join(defaultDistRoot, config.id));
+
+    if (!checkOnly && !dryRun && isDefaultDistTarget && fs.existsSync(targetRoot)) {
+      fs.rmSync(targetRoot, { recursive: true, force: true });
+    }
+
+    const shouldVerifyOnDisk = Boolean(checkOnly) && (Boolean(outDir) || config.outputRoot === '.');
 
     const writtenPaths = [];
     for (const file of renderedFiles) {
       const absTarget = path.join(targetRoot, file.relativePath);
       let finalContent = file.content;
-      if (!eol && fs.existsSync(absTarget)) {
+      if (!dryRun && !eol && fs.existsSync(absTarget)) {
         const existingText = fs.readFileSync(absTarget, 'utf8');
         const diskEol = existingText.includes('\r\n') ? '\r\n' : '\n';
         const normalized = file.content.replace(/\r\n/g, '\n');
         finalContent = diskEol === '\r\n' ? normalized.replace(/\n/g, '\r\n') : normalized;
       }
 
-      if (checkOnly) {
-        if (config.outputRoot === '.' && !outDir) {
+      if (dryRun) {
+        // Preview render & contract verification only without touching targetRoot on disk.
+      } else if (checkOnly) {
+        if (shouldVerifyOnDisk) {
           if (!fs.existsSync(absTarget)) {
-            throw new Error(`CRITICAL: Missing expected in-repo adapter file '${file.relativePath}'.`);
+            const label = outDir ? absTarget : file.relativePath;
+            throw new Error(`CRITICAL: Missing expected adapter file '${label}'.`);
           }
           const existing = fs.readFileSync(absTarget);
           const expected = Buffer.from(finalContent, 'utf8');

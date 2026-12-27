@@ -6,9 +6,10 @@
   "additionalProperties": false,
   "required": ["id", "displayName", "targets", "models", "tools", "mcp", "revision"],
   "properties": {
-    "$schema": { "type": "string" },
+    "$schema": { "type": "string", "minLength": 1 },
     "id": {
       "type": "string",
+      "minLength": 1,
       "pattern": "^[a-z0-9][a-z0-9-]*$",
       "description": "Lowercase kebab-case harness identifier (e.g. agy, claude-code, codex, cursor)."
     },
@@ -19,6 +20,8 @@
     },
     "outputRoot": {
       "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!\\/)(?!\\\\)(?![A-Za-z]:)(?!.*(?:^|[\\/\\\\])\\.\\.(?:[\\/\\\\]|$)).+$",
       "description": "Optional default output root relative to repository root ('.' for agy; defaults to 'dist/adapters/<id>')."
     },
     "targets": {
@@ -28,6 +31,8 @@
       "properties": {
         "protocolsDir": {
           "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!\\/)(?!\\\\)(?![A-Za-z]:)(?!.*(?:^|[\\/\\\\])\\.\\.(?:[\\/\\\\]|$))(?!\\.$).+$",
           "description": "Relative directory for generated orchestration/worker skills or rules."
         },
         "protocolFormat": {
@@ -37,6 +42,8 @@
         },
         "agentsDir": {
           "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!\\/)(?!\\\\)(?![A-Za-z]:)(?!.*(?:^|[\\/\\\\])\\.\\.(?:[\\/\\\\]|$))(?!\\.$).+$",
           "description": "Relative directory for control-plane subagent definitions (provisioner, stage_orchestrator)."
         },
         "agentFormat": {
@@ -46,11 +53,17 @@
         },
         "mirrorAgentsDirs": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!\\/)(?!\\\\)(?![A-Za-z]:)(?!.*(?:^|[\\/\\\\])\\.\\.(?:[\\/\\\\]|$))(?!\\.$).+$"
+          },
           "description": "Optional additional relative directories that receive identical control-plane agent files."
         },
         "workerAgentsDir": {
           "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!\\/)(?!\\\\)(?![A-Za-z]:)(?!.*(?:^|[\\/\\\\])\\.\\.(?:[\\/\\\\]|$))(?!\\.$).+$",
           "description": "Workspace-relative directory where user-authored pipeline worker agents live (defaults to agentsDir)."
         }
       }
@@ -76,9 +89,9 @@
         "shell": { "type": "string", "minLength": 1 },
         "shellNote": { "type": "string" },
         "subagent": { "type": "string", "minLength": 1 },
-        "wait": { "type": ["string", "null"] },
-        "resume": { "type": ["string", "null"] },
-        "manageSubagents": { "type": ["string", "null"] }
+        "wait": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] },
+        "resume": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] },
+        "manageSubagents": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] }
       }
     },
     "mcp": {
@@ -93,7 +106,7 @@
         "serverName": { "type": "string", "minLength": 1 },
         "wrapperTool": { "type": "string", "minLength": 1 },
         "toolPrefix": { "type": "string" },
-        "schemaGlob": { "type": ["string", "null"] }
+        "schemaGlob": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] }
       }
     },
     "revision": {
@@ -116,11 +129,30 @@
       }
     },
     "uiTrackerLink": {
-      "type": ["string", "null"]
+      "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
     },
     "supportsNestedSubagents": {
       "type": "boolean",
       "description": "Whether custom subagents in this harness can spawn nested child subagents (defaults to true; false for single-level harnesses like Claude Code and Cursor)."
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "mcp": { "properties": { "style": { "const": "wrapper" } }, "required": ["style"] } }, "required": ["mcp"] },
+      "then": { "properties": { "mcp": { "required": ["wrapperTool"] } } }
+    },
+    {
+      "if": { "properties": { "mcp": { "properties": { "style": { "const": "prefixed" } }, "required": ["style"] } }, "required": ["mcp"] },
+      "then": { "properties": { "mcp": { "required": ["toolPrefix"], "properties": { "toolPrefix": { "minLength": 1 } } } } }
+    },
+    {
+      "if": { "properties": { "revision": { "properties": { "mode": { "const": "resume" } }, "required": ["mode"] } }, "required": ["revision"] },
+      "then": {
+        "properties": {
+          "revision": { "required": ["handleKey"] },
+          "tools": { "required": ["resume"], "properties": { "resume": { "type": "string", "minLength": 1 } } }
+        }
+      }
+    }
+  ]
 }

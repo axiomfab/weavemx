@@ -230,7 +230,7 @@ export function installCursorAdapter(options = {}) {
     repoRoot: absRepoRoot,
     harnessId: 'cursor',
     outDir: absTargetDir,
-    checkOnly: Boolean(dryRun),
+    dryRun: Boolean(dryRun),
     eol: '\n'
   });
   const cursorHarness = buildResult.harnesses[0];

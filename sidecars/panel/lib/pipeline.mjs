@@ -712,17 +712,17 @@ export function evaluatePipelineStages(showDir) {
       } else if (isAwaitingStageReview) {
         status = 'awaiting_review';
         tag = `STAGE ${s.num}: AWAITING REVIEW`;
-        if (!activeStageNum) activeStageNum = s.num;
+        if (activeStageNum === null) activeStageNum = s.num;
         previousCompleted = false;
       } else if (isStageBlocked) {
         status = 'blocked';
         tag = `STAGE ${s.num}: BLOCKED`;
-        if (!activeStageNum) activeStageNum = s.num;
+        if (activeStageNum === null) activeStageNum = s.num;
         previousCompleted = false;
       } else if (isStageInProgress || previousCompleted) {
         status = 'in_progress';
         tag = `STAGE ${s.num}: IN PROGRESS`;
-        if (!activeStageNum) activeStageNum = s.num;
+        if (activeStageNum === null) activeStageNum = s.num;
         previousCompleted = false;
       } else {
         previousCompleted = false;
@@ -743,7 +743,7 @@ export function evaluatePipelineStages(showDir) {
   }
 
   const stageList = Object.values(stages);
-  if (!activeStageNum && stageList.length > 0) {
+  if (activeStageNum === null && stageList.length > 0) {
     const firstActive = stageList.find(s => s.status === 'awaiting_review' || s.status === 'in_progress' || s.status === 'blocked');
     activeStageNum = firstActive ? firstActive.num : stageList[0].num;
   }

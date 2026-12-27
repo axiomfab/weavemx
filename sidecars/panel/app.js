@@ -230,7 +230,7 @@
     const stages = pipelineData.stages || {};
     const stageList = pipelineData.stageList || Object.values(stages);
 
-    if (selectedStageNum && !stages[selectedStageNum]) {
+    if (selectedStageNum !== null && selectedStageNum !== undefined && !stages[selectedStageNum]) {
       selectedStageNum = null;
     }
 

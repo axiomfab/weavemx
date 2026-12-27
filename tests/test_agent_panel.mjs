@@ -1606,3 +1606,99 @@ test('UI Race & Blob Lifecycle (#77) - rejects unsafe webviewUri schemes, caches
   AgentPanel.resetUiState();
 });
 
+test('UI Type Safety, stage00_* Support & Keyboard Accessibility (Issue #84)', () => {
+  AgentPanel.resetUiState();
+
+  // 1. Numeric conversation_id (e.g. YAML unquoted number) renders cleanly without convId.slice crash,
+  //    stage00_* (num === 0) renders "Stage 0", and stage/group/card headers expose role/tabindex/aria-expanded
+  let keydownHandler = null;
+  const container = {
+    innerHTML: '',
+    querySelectorAll() { return []; },
+    addEventListener(ev, fn) {
+      if (ev === 'keydown') keydownHandler = fn;
+    }
+  };
+  const stageZeroData = {
+    stages: [{
+      num: 0,
+      name: 'Bootstrap',
+      nodes: [{
+        type: 'group',
+        id: 'batch_0',
+        name: 'batch_0',
+        children: [{
+          type: 'agent',
+          id: 'seed_worker',
+          name: 'seed_worker',
+          frontmatter: {
+            status: 'completed',
+            conversation_id: 9876543210,
+            outputs: ['seed.md']
+          },
+          body: ''
+        }]
+      }]
+    }]
+  };
+
+  render(container, stageZeroData);
+  assert.match(container.innerHTML, /Stage 0/);
+  assert.match(container.innerHTML, /data-stage-toggle="stage_0"/);
+  assert.match(container.innerHTML, /role="button" tabindex="0" aria-expanded="true" data-stage-toggle="stage_0"/);
+  assert.match(container.innerHTML, /role="button" tabindex="0" aria-expanded="false" data-group-toggle="grp_s0_batch_0"/);
+  assert.equal(typeof keydownHandler, 'function');
+
+  // 2. Keyboard Enter / Space expands group, then card, and updates aria-expanded
+  let prevented = 0;
+  keydownHandler({
+    key: 'Enter',
+    preventDefault() { prevented += 1; },
+    target: {
+      tagName: 'DIV',
+      getAttribute(attr) { return attr === 'data-group-toggle' ? 'grp_s0_batch_0' : null; }
+    }
+  });
+  assert.equal(prevented, 1);
+  assert.equal(expandedGroups.has('grp_s0_batch_0'), true);
+  assert.match(container.innerHTML, /aria-expanded="true" data-group-toggle="grp_s0_batch_0"/);
+  assert.match(container.innerHTML, /aria-expanded="false" data-concept-toggle="card_s0_seed_worker"/);
+
+  keydownHandler({
+    key: ' ',
+    preventDefault() { prevented += 1; },
+    target: {
+      tagName: 'DIV',
+      getAttribute(attr) { return attr === 'data-concept-toggle' ? 'card_s0_seed_worker' : null; }
+    }
+  });
+  assert.equal(prevented, 2);
+  assert.equal(expandedCards.has('card_s0_seed_worker'), true);
+  assert.match(container.innerHTML, /aria-expanded="true" data-concept-toggle="card_s0_seed_worker"/);
+  assert.match(container.innerHTML, /data-conv-id="9876543210"/);
+  assert.match(container.innerHTML, /\(98765432\.\.\.\)/);
+
+  // 3. URLSearchParams decodes '+' spaces in window.location.search for media URLs
+  context.window.location = { search: '?contextDir=%2Fws%2Fruns%2Fmy+spaced+run&token=tok123' };
+  const mediaHtml = AgentPanel.renderMediaPreviewHtml('cover.png', 'image', 'cover.png');
+  delete context.window.location;
+  assert.match(mediaHtml, /contextDir=%2Fws%2Fruns%2Fmy%20spaced%20run/);
+
+  // 4. StagePanel omits empty Primary Output label when outputFile is absent
+  const stagePanelCode = fs.readFileSync(path.resolve(__dirname, '..', 'sidecars', 'panel', 'trackers', 'stage_panel.js'), 'utf8');
+  const stageCtx = { window: {}, console };
+  vm.createContext(stageCtx);
+  vm.runInContext(stagePanelCode, stageCtx);
+  const stageBox = { innerHTML: '' };
+  stageCtx.window.StagePanel.render(stageBox, {
+    title: 0,
+    status: 'in_progress',
+    isCompleted: false,
+    tag: 'STAGE 0: IN PROGRESS'
+  });
+  assert.doesNotMatch(stageBox.innerHTML, /Primary Output:/);
+  assert.match(stageBox.innerHTML, />0<\/h3>/);
+
+  AgentPanel.resetUiState();
+});
+

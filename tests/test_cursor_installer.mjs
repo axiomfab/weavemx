@@ -710,3 +710,80 @@ test('Cursor Installer Hardening (#82) - zero-arg options, whitespace trimming, 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('CLI Entrypoint Symlink/Argv Hardening, Cross-Platform Packaging & Bounded Frontmatter Reads (Issue #84)', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { parseBuildVsixCliArgs } = await import('../scripts/build_vsix.mjs');
+  const { weaveInit, weaveVerify, weaveRead } = await import('../src/status_manager.mjs');
+
+  // 1. package.json quotes test glob for Windows cmd.exe and declares engines.node; src/mcp_server.mjs starts with shebang
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.test, 'node --test "tests/*.mjs"');
+  assert.equal(pkg.engines?.node, '>=18.19.0');
+  const mcpHead = fs.readFileSync(path.join(REPO_ROOT, 'src', 'mcp_server.mjs'), 'utf8').split(/\r?\n/)[0];
+  assert.equal(mcpHead, '#!/usr/bin/env node');
+
+  // 2. parseBuildVsixCliArgs rejects unknown flags, positionals, and blank --out values
+  assert.deepEqual(parseBuildVsixCliArgs(['--help']), { help: true, outputPath: null });
+  assert.deepEqual(parseBuildVsixCliArgs(['--out', 'dist/custom.vsix']), { help: false, outputPath: 'dist/custom.vsix' });
+  assert.throws(() => parseBuildVsixCliArgs(['--unknown']), /Unknown option '--unknown'/i);
+  assert.throws(() => parseBuildVsixCliArgs(['extra-positional']), /Unexpected argument 'extra-positional'/i);
+  assert.throws(() => parseBuildVsixCliArgs(['--out', '   ']), /CRITICAL: --out requires a non-empty output file path/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-cli-84-'));
+  try {
+    // 3. build_vsix.mjs executes cleanly when invoked via a symlinked bin path
+    const symlinkScript = path.join(tmpDir, 'weavemx-build-vsix');
+    fs.symlinkSync(path.join(REPO_ROOT, 'scripts', 'build_vsix.mjs'), symlinkScript);
+    const helpOut = execFileSync(process.execPath, [symlinkScript, '--help'], { encoding: 'utf8' });
+    assert.match(helpOut, /Usage: node scripts\/build_vsix\.mjs/);
+
+    // 4. install-cursor.mjs rejects unquoted extra positional arguments and simultaneous --target + positional
+    assert.throws(
+      () => execFileSync(
+        process.execPath,
+        [path.join(REPO_ROOT, 'scripts', 'install-cursor.mjs'), path.join(tmpDir, 'My'), 'Project'],
+        { encoding: 'utf8', stdio: 'pipe' }
+      ),
+      /CRITICAL: Unexpected extra positional arguments: Project/
+    );
+    assert.throws(
+      () => execFileSync(
+        process.execPath,
+        [path.join(REPO_ROOT, 'scripts', 'install-cursor.mjs'), '--target', tmpDir, tmpDir],
+        { encoding: 'utf8', stdio: 'pipe' }
+      ),
+      /CRITICAL: Specify target directory either via --target <dir> or a single positional <target-dir>, not both/
+    );
+
+    // 5. weaveVerify and single-dir weaveRead parse frontmatter cleanly via bounded readFrontmatterChunk even with large >64KB status log bodies
+    const agentDir = path.join(tmpDir, 'runs', 'big_log_run', 'stage01_test', 'agents', 'worker');
+    weaveInit(agentDir, 'agent', 'in_progress', '.agent/agents/worker.md', [], ['result.md']);
+    fs.writeFileSync(path.join(agentDir, 'result.md'), '# Done\n', 'utf8');
+    const weavePath = path.join(agentDir, 'weave.md');
+    const hugeTail = '\n' + ('- 2026-12-26T00:00:00.000Z: `in_progress` - Progress entry padding\n'.repeat(1500));
+    fs.appendFileSync(weavePath, hugeTail, 'utf8');
+    assert.ok(fs.statSync(weavePath).size > 90000);
+
+    let fullReadCount = 0;
+    const origReadFileSync = fs.readFileSync;
+    fs.readFileSync = function patchedReadFileSync(p, ...rest) {
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(weavePath)) {
+        fullReadCount += 1;
+      }
+      return origReadFileSync.call(this, p, ...rest);
+    };
+    try {
+      const vRes = weaveVerify(agentDir, 'worker');
+      assert.equal(vRes.status, 'in_progress');
+      const rRes = weaveRead(agentDir);
+      assert.equal(rRes.status, 'in_progress');
+      assert.deepEqual(rRes.outputs, ['result.md']);
+      assert.equal(fullReadCount, 0, 'weaveVerify and single-dir weaveRead must use bounded readFrontmatterChunk instead of fs.readFileSync');
+    } finally {
+      fs.readFileSync = origReadFileSync;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

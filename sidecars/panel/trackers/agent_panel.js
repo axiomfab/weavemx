@@ -54,7 +54,7 @@
   const ICON_CHECK = '<svg class="weave-icon weave-check-icon" data-weave-icon="check" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const ICON_ARROW_DOWN = '<svg class="weave-icon weave-arrow-icon" data-weave-icon="arrow-down" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.25v9.5M4.5 9.25L8 12.75l3.5-3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   function escapeHtml(str) {
-    return str ? String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;') : '';
+    return (str !== null && str !== undefined && str !== '') ? String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;') : '';
   }
   function formatAgentTitle(id) {
     if (!id || typeof id !== 'string') return 'Agent';
@@ -71,7 +71,7 @@
     else if (base === 'waiting') cls = 'weave-badge weave-badge-waiting bg-amber-500/10 text-amber-300 border border-amber-500/30 font-medium font-mono';
     else if (base === 'completed' || base === 'approved') cls = 'weave-badge weave-badge-completed bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold font-mono';
     else if (base === 'blocked' || base === 'error' || base === 'failed') cls = 'weave-badge weave-badge-blocked bg-rose-500/20 text-rose-300 border border-rose-500/40 font-semibold font-mono';
-    return `<span class="${cls} inline-block max-w-full truncate whitespace-nowrap px-2 py-0.5 rounded text-[10px] ${cardId ? 'cursor-pointer hover:opacity-85' : ''} transition-all" title="${escapeHtml(label)}" ${cardId ? `data-status-toggle="${escapeHtml(cardId)}"` : ''}>${escapeHtml(label)}</span>`;
+    return `<span class="${cls} inline-block max-w-full truncate whitespace-nowrap px-2 py-0.5 rounded text-[10px] ${cardId ? 'cursor-pointer hover:opacity-85' : ''} transition-all" title="${escapeHtml(label)}" ${cardId ? `role="button" tabindex="0" data-status-toggle="${escapeHtml(cardId)}"` : ''}>${escapeHtml(label)}</span>`;
   }
   function getOutputsList(fm, outputItems = null) {
     if (Array.isArray(outputItems) && outputItems.length > 0) return outputItems.map(it => String(it.name));
@@ -217,11 +217,16 @@
     }
     const target = (typeof filePath === 'string' && filePath.trim()) ? filePath.trim() : name.trim();
     const searchStr = (typeof window !== 'undefined' && typeof window.location?.search === 'string') ? window.location.search : '';
+    const searchParams = (searchStr && typeof URLSearchParams === 'function') ? new URLSearchParams(searchStr) : null;
     const readQueryParam = (key) => {
       if (!searchStr) return null;
+      if (searchParams) {
+        const val = searchParams.get(key);
+        return (val && val.trim()) ? val.trim() : null;
+      }
       const m = searchStr.match(new RegExp(`[?&]${key}=([^&]+)`));
       if (!m) return null;
-      try { return decodeURIComponent(m[1]).trim() || null; } catch { return m[1].trim() || null; }
+      try { return decodeURIComponent(m[1].replace(/\+/g, ' ')).trim() || null; } catch { return m[1].trim() || null; }
     };
     const tokVal = readQueryParam('token');
     const wsUri = (typeof mediaContext?.workspaceUri === 'string' && mediaContext.workspaceUri.trim())
@@ -313,7 +318,9 @@
   function renderAgentCard(cardId, title, ...args) {
     const [agentData, customChip, mediaContext] = (args.length >= 2 && typeof args[0] === 'string') ? [args[1], args[2], args[3]] : [args[0], args[1], args[2]];
     const isOpen = expandedCards.has(cardId), viewMode = cardViewModes.get(cardId) || 'updates';
-    const fm = agentData?.frontmatter || {}, body = agentData?.body || '', status = fm.status || 'pending', convId = fm.conversation_id;
+    const fm = agentData?.frontmatter || {}, body = agentData?.body || '', status = fm.status || 'pending';
+    const rawConvId = fm.conversation_id;
+    const convId = (rawConvId !== null && rawConvId !== undefined && String(rawConvId).trim() !== '') ? String(rawConvId).trim() : null;
     const rtTracker = (typeof window !== 'undefined' && window.RuntimeTracker) || (typeof RuntimeTracker !== 'undefined' ? RuntimeTracker : null);
     const runtimeBadge = rtTracker ? rtTracker.getRuntimeBadgeHtml(body, status) : '';
     let updatedLabelHtml = '';
@@ -350,7 +357,7 @@
     } else if (customChip) {
       wrappedChip = `<span class="weave-plain-chip truncate whitespace-nowrap" title="${escapeHtml(customChip)}">${escapeHtml(customChip)}</span>`;
     }
-    return `<div class="weave-card rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden shadow-sm transition-all"><div class="weave-card-header p-3 bg-slate-900/80 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-800/50 transition-colors" data-concept-toggle="${escapeHtml(cardId)}"><div class="weave-card-title-wrap flex items-center gap-2.5 min-w-0"><span class="inline-flex items-center justify-center shrink-0 text-slate-400 transform transition-transform duration-150 ${isOpen ? 'rotate-90' : ''}">${ICON_CHEVRON}</span><span class="weave-card-title font-bold text-xs text-slate-200 tracking-wide truncate" title="${escapeHtml(title)}">${escapeHtml(title)}</span></div><div class="weave-card-meta flex items-center gap-2 font-mono text-[11px] min-w-0">${wrappedChip ? `<span class="weave-card-chip-group inline-flex items-center gap-2 text-slate-400 mr-1 min-w-0">${wrappedChip}<span class="weave-sep-dot" aria-hidden="true"></span></span>` : ''}${getStatusBadge(status, cardId)}</div></div>${isOpen ? `<div class="weave-card-expanded p-4 border-t border-slate-800/70 bg-slate-950/40 space-y-3"><div class="weave-card-toolbar flex items-center justify-between gap-2 text-xs text-slate-400 border-b border-slate-800/60 pb-2 min-w-0">${headerActionHtml}</div>${mainContentHtml}</div>` : ''}</div>`;
+    return `<div class="weave-card rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden shadow-sm transition-all"><div class="weave-card-header p-3 bg-slate-900/80 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-800/50 transition-colors" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" data-concept-toggle="${escapeHtml(cardId)}"><div class="weave-card-title-wrap flex items-center gap-2.5 min-w-0"><span class="inline-flex items-center justify-center shrink-0 text-slate-400 transform transition-transform duration-150 ${isOpen ? 'rotate-90' : ''}">${ICON_CHEVRON}</span><span class="weave-card-title font-bold text-xs text-slate-200 tracking-wide truncate" title="${escapeHtml(title)}">${escapeHtml(title)}</span></div><div class="weave-card-meta flex items-center gap-2 font-mono text-[11px] min-w-0">${wrappedChip ? `<span class="weave-card-chip-group inline-flex items-center gap-2 text-slate-400 mr-1 min-w-0">${wrappedChip}<span class="weave-sep-dot" aria-hidden="true"></span></span>` : ''}${getStatusBadge(status, cardId)}</div></div>${isOpen ? `<div class="weave-card-expanded p-4 border-t border-slate-800/70 bg-slate-950/40 space-y-3"><div class="weave-card-toolbar flex items-center justify-between gap-2 text-xs text-slate-400 border-b border-slate-800/60 pb-2 min-w-0">${headerActionHtml}</div>${mainContentHtml}</div>` : ''}</div>`;
   }
 
   function getNodeCreationTime(node) {
@@ -368,7 +375,7 @@
         const ta = getNodeCreationTime(a), tb = getNodeCreationTime(b);
         return (ta && tb && ta !== tb) ? (ta - tb) : (a.name || a.id).localeCompare(b.name || b.id);
       });
-      return `<div class="weave-group rounded-xl border border-slate-800/80 bg-slate-900/30 p-2.5 space-y-2 transition-all"><div class="weave-group-header flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition-colors" data-group-toggle="${escapeHtml(groupId)}"><div class="flex items-center gap-2 min-w-0"><span class="inline-flex items-center justify-center shrink-0 text-slate-400 transform transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}">${ICON_CHEVRON}</span><span class="weave-group-title font-bold text-xs text-white tracking-wide truncate" title="${escapeHtml(title)}">${escapeHtml(title)}</span></div>${getGroupSummaryChip(node)}</div>${isExpanded ? `<div class="space-y-2 mt-1.5">${sortedChildren.map(child => renderNode(child, stageNum, mediaContext)).join('')}</div>` : ''}</div>`;
+      return `<div class="weave-group rounded-xl border border-slate-800/80 bg-slate-900/30 p-2.5 space-y-2 transition-all"><div class="weave-group-header flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-800/40 p-1 rounded-lg transition-colors" role="button" tabindex="0" aria-expanded="${isExpanded ? 'true' : 'false'}" data-group-toggle="${escapeHtml(groupId)}"><div class="flex items-center gap-2 min-w-0"><span class="inline-flex items-center justify-center shrink-0 text-slate-400 transform transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}">${ICON_CHEVRON}</span><span class="weave-group-title font-bold text-xs text-white tracking-wide truncate" title="${escapeHtml(title)}">${escapeHtml(title)}</span></div>${getGroupSummaryChip(node)}</div>${isExpanded ? `<div class="space-y-2 mt-1.5">${sortedChildren.map(child => renderNode(child, stageNum, mediaContext)).join('')}</div>` : ''}</div>`;
     }
     const cardId = (stageNum != null) ? `card_s${stageNum}_${node.id}` : `card_${node.id}`;
     const chip = buildAgentChipDescriptor(node.frontmatter, cardId, cardViewModes.get(cardId) === 'deliverable', node.outputItems);
@@ -377,6 +384,61 @@
 
   function render(container, data, filterStageNum = null) {
     if (!container) return;
+    container.__weaveLatestRenderArgs = { data, filterStageNum };
+    if (typeof container.addEventListener === 'function' && !container.__weaveKeydownBound) {
+      container.__weaveKeydownBound = true;
+      container.addEventListener('keydown', (e) => {
+        if (!e || (e.key !== 'Enter' && e.key !== ' ')) return;
+        const target = e.target;
+        if (!target || typeof target.getAttribute !== 'function') return;
+        const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
+        if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'A') return;
+        if (typeof target.closest === 'function' && target.closest('button, input, select, textarea, a')) return;
+        const findAttr = (attrName) => {
+          const direct = target.getAttribute(attrName);
+          if (direct) return direct;
+          if (typeof target.closest === 'function') {
+            const ancestor = target.closest(`[${attrName}]`);
+            if (ancestor && typeof ancestor.getAttribute === 'function') return ancestor.getAttribute(attrName);
+          }
+          return null;
+        };
+        const latest = container.__weaveLatestRenderArgs || { data: null, filterStageNum: null };
+        const statusToggleId = findAttr('data-status-toggle');
+        if (statusToggleId) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          expandedCards.add(statusToggleId);
+          cardViewModes.set(statusToggleId, 'updates');
+          pendingScrollBottom.add(statusToggleId);
+          render(container, latest.data, latest.filterStageNum);
+          return;
+        }
+        const cardToggleId = findAttr('data-concept-toggle');
+        if (cardToggleId) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (expandedCards.has(cardToggleId)) expandedCards.delete(cardToggleId);
+          else { expandedCards.add(cardToggleId); pendingScrollBottom.add(cardToggleId); }
+          render(container, latest.data, latest.filterStageNum);
+          return;
+        }
+        const groupToggleId = findAttr('data-group-toggle');
+        if (groupToggleId) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (expandedGroups.has(groupToggleId)) expandedGroups.delete(groupToggleId);
+          else expandedGroups.add(groupToggleId);
+          render(container, latest.data, latest.filterStageNum);
+          return;
+        }
+        const stageToggleId = findAttr('data-stage-toggle');
+        if (stageToggleId) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (collapsedStages.has(stageToggleId)) collapsedStages.delete(stageToggleId);
+          else collapsedStages.add(stageToggleId);
+          render(container, latest.data, latest.filterStageNum);
+        }
+      });
+    }
     const mediaContext = {
       workspaceUri: (typeof data?.workspaceUri === 'string' && data.workspaceUri.trim()) ? data.workspaceUri.trim() : null,
       contextDir: (typeof data?.contextDir === 'string' && data.contextDir.trim())
@@ -407,12 +469,13 @@
         const timerHtml = (stageRt && (stageRt.seconds > 0 || stageRt.isRunning))
           ? `<span class="inline-flex items-center gap-1 text-[11px] font-mono whitespace-nowrap shrink-0 ${stageRt.isRunning ? 'text-slate-400' : 'text-slate-500'}">${ICON_CLOCK}${stageRt.isRunning ? `<span data-running-timer data-start-ms="${stageRt.lastStartMs || 0}" data-prior-ms="${stageRt.priorActiveMs || 0}" data-base-seconds="${stageRt.seconds || 0}" data-calc-time="${Date.now()}">${escapeHtml(stageRt.formatted)}</span>` : escapeHtml(stageRt.formatted)}</span>`
           : '';
-        const stageId = (st.num != null) ? `stage_${st.num}` : (st.name ? `stage_${st.name}` : 'stage_unknown');
+        const hasValidNum = typeof st.num === 'number' && Number.isFinite(st.num) && st.num >= 0;
+        const stageId = hasValidNum ? `stage_${st.num}` : (st.name ? `stage_${st.name}` : 'stage_unknown');
         const isExpanded = !collapsedStages.has(stageId);
-        const stageHeader = (st.num != null && st.num > 0)
+        const stageHeader = hasValidNum
           ? `<div class="flex items-center gap-1.5 min-w-0"><span class="inline-flex items-center justify-center shrink-0 text-slate-400 transform transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}">${ICON_CHEVRON}</span><span class="weave-stage-title text-xs font-bold text-white tracking-wide group-hover:text-indigo-300 transition-colors whitespace-nowrap shrink-0">Stage ${st.num}</span><span class="text-xs font-normal text-slate-400 truncate min-w-0" title="${escapeHtml(st.name)}">- ${escapeHtml(st.name)}</span>${timerHtml ? `<span class="weave-sep-dot" aria-hidden="true"></span>${timerHtml}` : ''}</div>`
           : (st.name ? `<div class="flex items-center gap-1.5 min-w-0"><span class="inline-flex items-center justify-center shrink-0 text-slate-400 transform transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}">${ICON_CHEVRON}</span><span class="weave-stage-title text-xs font-bold text-white tracking-wide group-hover:text-indigo-300 transition-colors truncate min-w-0" title="${escapeHtml(st.name)}">${escapeHtml(st.name)}</span>${timerHtml ? `<span class="weave-sep-dot" aria-hidden="true"></span>${timerHtml}` : ''}</div>` : '');
-        return `<div class="space-y-2.5"><div class="weave-stage-row flex items-center gap-3 my-2 cursor-pointer select-none group hover:opacity-90 transition-opacity min-w-0" data-stage-toggle="${escapeHtml(stageId)}">${stageHeader}<div class="weave-stage-divider flex-1 min-w-[12px] h-px bg-slate-800"></div><span class="text-[11px] text-slate-500 font-mono whitespace-nowrap shrink-0">${activeCount} Agent${activeCount === 1 ? '' : 's'}</span></div>${isExpanded ? `<div class="space-y-2 pl-0.5">${nodeList.map(node => renderNode(node, st.num, mediaContext)).join('')}</div>` : ''}</div>`;
+        return `<div class="space-y-2.5"><div class="weave-stage-row flex items-center gap-3 my-2 cursor-pointer select-none group hover:opacity-90 transition-opacity min-w-0" role="button" tabindex="0" aria-expanded="${isExpanded ? 'true' : 'false'}" data-stage-toggle="${escapeHtml(stageId)}">${stageHeader}<div class="weave-stage-divider flex-1 min-w-[12px] h-px bg-slate-800"></div><span class="text-[11px] text-slate-500 font-mono whitespace-nowrap shrink-0">${activeCount} Agent${activeCount === 1 ? '' : 's'}</span></div>${isExpanded ? `<div class="space-y-2 pl-0.5">${nodeList.map(node => renderNode(node, st.num, mediaContext)).join('')}</div>` : ''}</div>`;
       }).filter(Boolean).join('');
     }
     const prevScrolls = new Map(), activeMediaEls = new Map();
@@ -492,11 +555,13 @@
     }));
     container.querySelectorAll('[data-group-toggle]').forEach(el => el.addEventListener('click', () => {
       const id = el.getAttribute('data-group-toggle');
+      if (!id) return;
       if (expandedGroups.has(id)) expandedGroups.delete(id); else expandedGroups.add(id);
       render(container, data, filterStageNum);
     }));
     container.querySelectorAll('[data-concept-toggle]').forEach(el => el.addEventListener('click', () => {
       const id = el.getAttribute('data-concept-toggle');
+      if (!id) return;
       if (expandedCards.has(id)) expandedCards.delete(id); else { expandedCards.add(id); pendingScrollBottom.add(id); }
       render(container, data, filterStageNum);
     }));

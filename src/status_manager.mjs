@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { parseFrontmatter, serializeStatus, ALLOWED_FRONTMATTER_KEYS } from './frontmatter.mjs';
-import { discoverAgents, scanForAgents } from './agent_discovery.mjs';
+import { discoverAgents, scanForAgents, readFrontmatterChunk } from './agent_discovery.mjs';
 import { parseWeaveStatus, STAGE_DIR_REGEX, LIFECYCLE_STATES, PROVISIONED_STATES } from './status_grammar.mjs';
 import {
   parseInputEntry,
@@ -670,7 +670,7 @@ export function weaveVerify(targetDir, expectedId = null) {
   if (!fs.existsSync(statusPath)) {
     throw new Error(`CRITICAL: weave.md not found in directory: ${resolvedDir}`);
   }
-  const fileContent = fs.readFileSync(statusPath, 'utf-8');
+  const fileContent = readFrontmatterChunk(statusPath);
   const { frontmatter } = parseFrontmatter(fileContent);
   const agentId = deriveBatchAgentId(resolvedDir);
   const dirBasename = path.basename(resolvedDir);
@@ -1322,7 +1322,7 @@ export function weaveRead(targetDir, expectedOutputs = undefined, expectedStatus
   if (!fs.existsSync(statusPath)) {
     throw new Error(`CRITICAL: weave.md not found in directory: ${resolvedDir}`);
   }
-  const fileContent = fs.readFileSync(statusPath, 'utf-8');
+  const fileContent = readFrontmatterChunk(statusPath);
   const { frontmatter } = parseFrontmatter(fileContent);
 
   const status = String(frontmatter.status ?? '');

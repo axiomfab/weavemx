@@ -283,6 +283,9 @@ export function weaveInit(targetDir, type = undefined, initialStatus = undefined
   }
 
   const resolvedDir = path.resolve(targetDir);
+  if (fs.existsSync(resolvedDir) && !fs.statSync(resolvedDir).isDirectory()) {
+    throw new Error(`CRITICAL: Target path exists and is not a directory: ${resolvedDir}`);
+  }
   const statusPath = path.join(resolvedDir, 'weave.md');
 
   let snapType = 'agent';
@@ -489,12 +492,20 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
     throw new TypeError('CRITICAL: Status must be a non-empty string.');
   }
 
+  if (progress !== null && progress !== undefined && typeof progress !== 'string') {
+    throw new TypeError('CRITICAL: progress must be a string or null.');
+  }
+  const sanitizedProgress = progress ? progress.replace(/\s*\r?\n\s*/g, ' ').trim() : null;
+
   // Syntax check first (independent of target file)
   if (!isStatusOmitted) {
     parseWeaveStatus(status);
   }
 
   const resolvedDir = path.resolve(targetDir);
+  if (fs.existsSync(resolvedDir) && !fs.statSync(resolvedDir).isDirectory()) {
+    throw new Error(`CRITICAL: Target path is not a directory: ${resolvedDir}`);
+  }
   const statusPath = path.join(resolvedDir, 'weave.md');
   assertNotSymlinkStatusFile(statusPath);
   if (!fs.existsSync(statusPath)) {
@@ -539,8 +550,8 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
     frontmatter.updated_at = now;
 
     let updatedBody = body ? body.trim() : '';
-    if (progress) {
-      const logEntry = `- ${now}: \`${existingStatus}\` - ${progress}`;
+    if (sanitizedProgress) {
+      const logEntry = `- ${now}: \`${existingStatus}\` - ${sanitizedProgress}`;
       updatedBody = updatedBody ? `${updatedBody}\n${logEntry}` : `# Status Log\n\n${logEntry}`;
     }
 
@@ -614,7 +625,7 @@ export function weaveUpdate(targetDir, status, progress = null, outputs = null, 
   frontmatter.updated_at = now;
 
   let updatedBody = body ? body.trim() : '';
-  const progressLine = progress ? ` - ${progress}` : '';
+  const progressLine = sanitizedProgress ? ` - ${sanitizedProgress}` : '';
   const logEntry = `- ${now}: \`${status}\`${progressLine}`;
 
   if (updatedBody) {
@@ -651,6 +662,9 @@ export function weaveVerify(targetDir, expectedId = null) {
     }
   }
   const resolvedDir = path.resolve(targetDir);
+  if (fs.existsSync(resolvedDir) && !fs.statSync(resolvedDir).isDirectory()) {
+    throw new Error(`CRITICAL: Target path is not a directory: ${resolvedDir}`);
+  }
   const statusPath = path.join(resolvedDir, 'weave.md');
   assertNotSymlinkStatusFile(statusPath);
   if (!fs.existsSync(statusPath)) {
@@ -725,7 +739,10 @@ export function weaveVerify(targetDir, expectedId = null) {
  * @property {BatchAgentSummaryRow[]} agents
  */
 
-const VERDICT_DETAIL_REGEX = /^(pass|fail|approved|rejected|revision_required|needs_revision)\b/i;
+const VERDICT_DETAIL_REGEX = /^(revision_required|needs_revision|approved|rejected|pass|fail)(?:$|[/_:\s-])/i;
+const PASS_ITERATION_DETAIL_REGEX = /^pass[-_]\d+(?:$|[/_:\s-])/i;
+const NON_TERMINAL_VERDICT_STATES = new Set(['initialized', 'not_started', 'in_progress', 'waiting']);
+const TIMESTAMPED_LOG_BULLET_REGEX = /^-\s+\d{4}-\d{2}-\d{2}T\S*/;
 const VERDICT_LOG_REGEX = /\bverdict(?:\*\*)?\s*[:=](?:\*\*)?\s*\**(pass|fail|approved|rejected|revision_required|needs_revision|n\/a)\b/i;
 const VERDICT_DOC_REGEX = /(?:^|\r?\n)\s*(?:[-*>]\s*)?(?:\*\*|#+\s*)?verdict(?:\*\*)?\s*[:=-](?:\*\*)?\s*\**(pass|fail|approved|rejected|revision_required|needs_revision|n\/a)\b/i;
 
@@ -774,9 +791,19 @@ export function extractAgentVerdict(status, body, localTextFiles = []) {
     throw new TypeError('CRITICAL: localTextFiles must be an array of file paths.');
   }
 
-  const slashIdx = status.indexOf('/');
-  if (slashIdx !== -1) {
-    const detail = status.slice(slashIdx + 1).trim();
+  const trimmedStatus = status.trim();
+  const segments = trimmedStatus.split('/').filter(Boolean);
+  if (segments.length === 0) {
+    return null;
+  }
+  const hasStagePrefix = STAGE_DIR_REGEX.test(segments[0]) && segments.length > 1;
+  const baseState = (hasStagePrefix ? segments[1] : segments[0]).toLowerCase();
+  if (NON_TERMINAL_VERDICT_STATES.has(baseState)) {
+    return null;
+  }
+
+  const detail = (hasStagePrefix ? segments.slice(2) : segments.slice(1)).join('/').trim();
+  if (detail && !PASS_ITERATION_DETAIL_REGEX.test(detail)) {
     const detailMatch = detail.match(VERDICT_DETAIL_REGEX);
     if (detailMatch) {
       return normalizeVerdictToken(detailMatch[1]);
@@ -784,14 +811,34 @@ export function extractAgentVerdict(status, body, localTextFiles = []) {
   }
 
   const lines = body.split(/\r?\n/);
+  let latestEntryStart = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     const trimmed = lines[i].trim();
-    if (!trimmed.startsWith('- ')) continue;
-    const logMatch = trimmed.match(VERDICT_LOG_REGEX);
+    if (TIMESTAMPED_LOG_BULLET_REGEX.test(trimmed)) {
+      latestEntryStart = i;
+      break;
+    }
+  }
+  if (latestEntryStart === -1) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].trim().startsWith('- ')) {
+        latestEntryStart = i;
+        break;
+      }
+    }
+  }
+  if (latestEntryStart !== -1) {
+    const entryLines = [];
+    for (let j = latestEntryStart; j < lines.length; j++) {
+      const t = lines[j].trim();
+      if (j > latestEntryStart && t.startsWith('#')) break;
+      if (t) entryLines.push(t);
+    }
+    const combinedLatestEntry = entryLines.join(' ');
+    const logMatch = combinedLatestEntry.match(VERDICT_LOG_REGEX);
     if (logMatch) {
       return normalizeVerdictToken(logMatch[1]);
     }
-    break;
   }
 
   for (const filePath of localTextFiles) {
@@ -808,13 +855,11 @@ export function extractAgentVerdict(status, body, localTextFiles = []) {
 }
 
 /**
- * Derives a deterministic agent_id from an absolute agent workspace directory.
- * Uses the relative path beneath `agents/` when nested (e.g. "act_1/s01/writer" or "factchecker_01"),
- * falling back to path.basename(resolvedDir).
+ * Derives a deterministic agent_id (and enclosing stage slug if present) from an absolute agent workspace directory.
  * @param {string} resolvedDir
- * @returns {string}
+ * @returns {{ baseId: string, stageSlug: string | null }}
  */
-function deriveBatchAgentId(resolvedDir) {
+function deriveBatchAgentIdentity(resolvedDir) {
   const canonical = path.resolve(resolvedDir);
   const parts = canonical.split(path.sep);
   const roots = inferLookupRoots(canonical);
@@ -823,12 +868,23 @@ function deriveBatchAgentId(resolvedDir) {
     if (parts[i] === 'agents' && i + 1 < parts.length) {
       const tailParts = parts.slice(i + 1);
       if (!tailParts.includes('runs') && !tailParts.includes('output')) {
-        return tailParts.join('/');
+        let stageSlug = null;
+        for (let j = i - 1; j >= minSearchIdx; j--) {
+          if (STAGE_DIR_REGEX.test(parts[j])) {
+            stageSlug = parts[j];
+            break;
+          }
+        }
+        return { baseId: tailParts.join('/'), stageSlug };
       }
       break;
     }
   }
-  return path.basename(canonical);
+  return { baseId: path.basename(canonical), stageSlug: null };
+}
+
+function deriveBatchAgentId(resolvedDir) {
+  return deriveBatchAgentIdentity(resolvedDir).baseId;
 }
 
 /**
@@ -1014,6 +1070,7 @@ export function weaveReadBatch(batchConfig) {
     if (!Array.isArray(rawDirs) || rawDirs.length === 0) {
       throw new TypeError("CRITICAL: 'dirs' must be a non-empty array of absolute directory paths.");
     }
+    const rawIdentities = [];
     for (const entry of rawDirs) {
       if (typeof entry !== 'string' || !entry.trim()) {
         throw new TypeError("CRITICAL: Each entry in 'dirs' must be a non-empty string.");
@@ -1022,9 +1079,22 @@ export function weaveReadBatch(batchConfig) {
         throw new Error(`CRITICAL: Each entry in 'dirs' must be an absolute path (received relative path: "${entry}"). Provide the full workspace path.`);
       }
       const resolved = path.resolve(entry);
+      if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) {
+        throw new Error(`CRITICAL: Target path in 'dirs' is not a directory: ${resolved}`);
+      }
+      rawIdentities.push({ ...deriveBatchAgentIdentity(resolved), resolvedDir: resolved });
+    }
+    const distinctStages = new Set(rawIdentities.map((r) => r.stageSlug).filter(Boolean));
+    const baseIdCounts = new Map();
+    for (const r of rawIdentities) {
+      baseIdCounts.set(r.baseId, (baseIdCounts.get(r.baseId) || 0) + 1);
+    }
+    const useStagePrefix = distinctStages.size > 1;
+    for (const r of rawIdentities) {
+      const needsStagePrefix = r.stageSlug && (useStagePrefix || (baseIdCounts.get(r.baseId) || 0) > 1);
       targets.push({
-        agent_id: deriveBatchAgentId(resolved),
-        resolvedDir: resolved
+        agent_id: needsStagePrefix ? `${r.stageSlug}/${r.baseId}` : r.baseId,
+        resolvedDir: r.resolvedDir
       });
     }
   } else {
@@ -1035,19 +1105,28 @@ export function weaveReadBatch(batchConfig) {
       throw new Error(`CRITICAL: 'stage_dir' must be an absolute path (received relative path: "${rawStageDir}"). Provide the full workspace path.`);
     }
     const resolvedStageDir = path.resolve(rawStageDir);
-    if (!fs.existsSync(resolvedStageDir) || !fs.statSync(resolvedStageDir).isDirectory()) {
+    if (!fs.existsSync(resolvedStageDir)) {
       throw new Error(`CRITICAL: stage_dir does not exist on disk: ${resolvedStageDir}`);
     }
-    const discovered = scanForAgents(resolvedStageDir);
-    if (discovered.length === 0) {
-      throw new Error(`CRITICAL: No agent weave.md workspaces found in stage_dir: ${resolvedStageDir}`);
+    if (!fs.statSync(resolvedStageDir).isDirectory()) {
+      throw new Error(`CRITICAL: stage_dir is not a directory: ${resolvedStageDir}`);
     }
+    const discovered = scanForAgents(resolvedStageDir);
     for (const item of discovered) {
       const resolved = path.resolve(item.dir);
+      const itemStatusPath = path.join(resolved, 'weave.md');
+      assertNotSymlinkStatusFile(itemStatusPath);
+      const { frontmatter: itemFm } = parseFrontmatter(fs.readFileSync(itemStatusPath, 'utf-8'));
+      if (itemFm.type === 'orchestrator') {
+        continue;
+      }
       targets.push({
-        agent_id: deriveBatchAgentId(resolved),
+        agent_id: item.agent_id,
         resolvedDir: resolved
       });
+    }
+    if (targets.length === 0) {
+      throw new Error(`CRITICAL: No agent weave.md workspaces found in stage_dir: ${resolvedStageDir}`);
     }
     targets.sort((a, b) => a.agent_id.localeCompare(b.agent_id));
   }
@@ -1070,6 +1149,9 @@ export function weaveReadBatch(batchConfig) {
     }
     const fileContent = fs.readFileSync(statusPath, 'utf-8');
     const { frontmatter, body } = parseFrontmatter(fileContent);
+    if (frontmatter.type === 'orchestrator') {
+      throw new Error(`CRITICAL: Batch weave_read ('dirs') is restricted to agent workspaces, not orchestrator manifest: ${target.resolvedDir}`);
+    }
 
     const status = String(frontmatter.status ?? '');
     const rawOutputs = frontmatter.outputs !== undefined ? frontmatter.outputs : frontmatter.deliverable;
@@ -1211,6 +1293,9 @@ export function weaveRead(targetDir, expectedOutputs = undefined, expectedStatus
     }
   }
   const resolvedDir = path.resolve(targetDir);
+  if (fs.existsSync(resolvedDir) && !fs.statSync(resolvedDir).isDirectory()) {
+    throw new Error(`CRITICAL: Target path is not a directory: ${resolvedDir}`);
+  }
   const statusPath = path.join(resolvedDir, 'weave.md');
   assertNotSymlinkStatusFile(statusPath);
   if (!fs.existsSync(statusPath)) {

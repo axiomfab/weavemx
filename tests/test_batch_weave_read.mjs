@@ -241,3 +241,98 @@ test('expected_status Segment Boundary (Issue #49) - iter_1 does not false-match
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('Verdict Extraction, Multi-Stage agent_id Disambiguation & ENOTDIR Guards (Issue #73)', async () => {
+  const { discoverAgents } = await import('../src/agent_discovery.mjs');
+  const { weaveVerify } = await import('../src/status_manager.mjs');
+  const tmp = createTempDir();
+
+  try {
+    // 1. Non-terminal states ('in_progress/pass-1') never report false-positive verdicts; underscore-separated detail ('completed/pass_all') extracts 'PASS'
+    assert.equal(extractAgentVerdict('in_progress/pass-1', '- 2026-11-19T09:00:00.000Z: `in_progress/pass-1` - Verdict: PASS'), null);
+    assert.equal(extractAgentVerdict('completed/pass-1', '# Status Log\n'), null);
+    assert.equal(extractAgentVerdict('completed/pass_all', '# Status Log\n'), 'PASS');
+    assert.equal(extractAgentVerdict('awaiting_review/needs_revision_v2', '# Status Log\n'), 'NEEDS_REVISION');
+
+    // 2. Multi-line bulleted log entries (hand-edited or normalized via weaveUpdate) extract latest verdict accurately
+    const handEditedMultiLineBody = [
+      '# Status Log',
+      '- 2026-11-19T09:00:00.000Z: `completed` - Verdict: PASS',
+      '- 2026-11-19T09:10:00.000Z: `completed` - Verdict: FAIL',
+      '  - Missing primary citation in section 2',
+      '- Missing bibliography table'
+    ].join('\n');
+    assert.equal(extractAgentVerdict('completed', handEditedMultiLineBody), 'FAIL');
+
+    // 3. Multi-stage context scan prefixes stageNN_* onto agent_id while single-stage scan preserves bare agent_id, and orchestrator manifests are excluded/rejected
+    const runDir = path.join(tmp, 'runs', 'multi_stage_show');
+    const s1Dir = path.join(runDir, 'stage01_editorial');
+    const s2Dir = path.join(runDir, 'stage02_publishing');
+    fs.mkdirSync(s1Dir, { recursive: true });
+    fs.mkdirSync(s2Dir, { recursive: true });
+    weaveInit(runDir, 'orchestrator', 'stage01_editorial/in_progress');
+
+    const s1Writer = path.join(s1Dir, 'agents', 'writer');
+    const s2Writer = path.join(s2Dir, 'agents', 'writer');
+    const misplacedOrch = path.join(s1Dir, 'agents', 'nested_orch');
+
+    weaveInit(s1Writer, 'agent', 'initialized', '.agent/agents/s1_writer.md');
+    weaveInit(s2Writer, 'agent', 'initialized', '.agent/agents/s2_writer.md');
+    fs.mkdirSync(path.join(misplacedOrch, 'stage01_inner'), { recursive: true });
+    weaveInit(misplacedOrch, 'orchestrator', 'stage01_inner/in_progress');
+
+    weaveUpdate(s1Writer, 'completed', 'Verdict: FAIL\n- Missing citation\n- Fix dates');
+    weaveUpdate(s2Writer, 'completed', 'Verdict: PASS\n- Ready to publish');
+
+    // Multi-line progress was collapsed onto a single timestamped line
+    const s1Content = fs.readFileSync(path.join(s1Writer, 'weave.md'), 'utf-8');
+    assert.match(s1Content, /Verdict: FAIL - Missing citation - Fix dates/);
+
+    // discoverAgents on parent context directory prefixes stageNN_* and skips type: "orchestrator"
+    const multiDiscovered = discoverAgents(runDir, 'completed');
+    assert.deepEqual(
+      multiDiscovered.agents.map((a) => a.agent_id),
+      ['stage01_editorial/writer', 'stage02_publishing/writer']
+    );
+
+    // Single-stage discoverAgents preserves bare 'writer'
+    const singleDiscovered = discoverAgents(s1Dir, 'completed');
+    assert.deepEqual(singleDiscovered.agents.map((a) => a.agent_id), ['writer']);
+
+    // weaveReadBatch on parent context directory preserves stage-prefixed agent_id and extracts verdicts
+    const multiBatch = weaveReadBatch({ stage_dir: runDir, expected_status: 'completed' });
+    assert.deepEqual(
+      multiBatch.agents.map((a) => ({ id: a.agent_id, verdict: a.verdict })),
+      [
+        { id: 'stage01_editorial/writer', verdict: 'FAIL' },
+        { id: 'stage02_publishing/writer', verdict: 'PASS' }
+      ]
+    );
+
+    // weaveReadBatch({ dirs }) across multiple stages also disambiguates colliding agent_ids
+    const dirsBatch = weaveReadBatch({ dirs: [s1Writer, s2Writer], expected_status: 'completed' });
+    assert.deepEqual(
+      dirsBatch.agents.map((a) => a.agent_id),
+      ['stage01_editorial/writer', 'stage02_publishing/writer']
+    );
+
+    // weaveReadBatch({ dirs }) rejects orchestrator manifests explicitly
+    assert.throws(
+      () => weaveReadBatch({ dirs: [runDir] }),
+      /CRITICAL: Batch weave_read \('dirs'\) is restricted to agent workspaces/
+    );
+
+    // 4. Passing a file path (e.g. weave.md) throws clean CRITICAL error instead of raw ENOTDIR
+    const weaveFilePath = path.join(s1Writer, 'weave.md');
+    assert.throws(() => discoverAgents(weaveFilePath), /CRITICAL: Path is not a directory/);
+    assert.throws(() => weaveInit(weaveFilePath), /CRITICAL: Target path exists and is not a directory/);
+    assert.throws(() => weaveUpdate(weaveFilePath, 'completed'), /CRITICAL: Target path is not a directory/);
+    assert.throws(() => weaveVerify(weaveFilePath), /CRITICAL: Target path is not a directory/);
+    assert.throws(() => weaveRead(weaveFilePath), /CRITICAL: Target path is not a directory/);
+    assert.throws(() => weaveReadBatch({ stage_dir: weaveFilePath }), /CRITICAL: stage_dir is not a directory/);
+    assert.throws(() => weaveReadBatch({ dirs: [weaveFilePath] }), /CRITICAL: Target path in 'dirs' is not a directory/);
+    assert.throws(() => weaveUpdate(s1Writer, 'completed', 12345), /CRITICAL: progress must be a string or null/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

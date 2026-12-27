@@ -93,7 +93,7 @@ export function scanForAgents(baseDir) {
     }
   }
 
-  function walk(current) {
+  function walk(current, stagePrefix = '') {
     if (!fs.existsSync(current)) return;
     const entries = fs.readdirSync(current, { withFileTypes: true });
     for (const ent of entries) {
@@ -101,9 +101,12 @@ export function scanForAgents(baseDir) {
       const full = path.join(current, ent.name);
       if (ent.isDirectory()) {
         if (ent.name === 'agents') {
-          scanInsideAgents(full, '');
+          scanInsideAgents(full, stagePrefix);
         } else {
-          walk(full);
+          const nextStagePrefix = STAGE_DIR_REGEX.test(ent.name)
+            ? (stagePrefix ? `${stagePrefix}/${ent.name}` : ent.name)
+            : stagePrefix;
+          walk(full, nextStagePrefix);
         }
       }
     }
@@ -143,7 +146,7 @@ export function scanForAgents(baseDir) {
     const initialPrefix = baseParts.slice(agentsIdx + 1).join('/');
     scanInsideAgents(baseDir, initialPrefix);
   } else {
-    walk(baseDir);
+    walk(baseDir, '');
   }
 
   return found;
@@ -167,6 +170,9 @@ export function discoverAgents(directory, filterStatus = 'initialized', limit = 
   const resolvedDir = path.resolve(directory);
   if (!fs.existsSync(resolvedDir)) {
     throw new Error(`CRITICAL: Directory does not exist on disk: ${resolvedDir}`);
+  }
+  if (!fs.statSync(resolvedDir).isDirectory()) {
+    throw new Error(`CRITICAL: Path is not a directory: ${resolvedDir}`);
   }
 
   if (filterStatus !== null && filterStatus !== undefined && typeof filterStatus !== 'string') {
@@ -193,6 +199,9 @@ export function discoverAgents(directory, filterStatus = 'initialized', limit = 
   for (const item of items) {
     const chunk = readFrontmatterChunk(item.statusFile);
     const { frontmatter } = parseFrontmatter(chunk);
+    if (frontmatter.type === 'orchestrator') {
+      continue;
+    }
     const status = typeof frontmatter.status === 'string' ? frontmatter.status : '';
 
     if (

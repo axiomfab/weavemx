@@ -35,6 +35,7 @@ function createMockVscode(workspaceRoot) {
   const externalUris = [];
   const watchers = [];
   const textDocListeners = new Set();
+  const saveDocListeners = new Set();
 
   class RelativePattern {
     constructor(base, pattern) {
@@ -131,6 +132,10 @@ function createMockVscode(workspaceRoot) {
       onDidChangeTextDocument(cb) {
         textDocListeners.add(cb);
         return { dispose() { textDocListeners.delete(cb); } };
+      },
+      onDidSaveTextDocument(cb) {
+        saveDocListeners.add(cb);
+        return { dispose() { saveDocListeners.delete(cb); } };
       }
     },
     env: {
@@ -151,6 +156,10 @@ function createMockVscode(workspaceRoot) {
     fireTextDocChange(fsPath) {
       const evt = { document: { uri: Uri.file(fsPath) } };
       textDocListeners.forEach((cb) => cb(evt));
+    },
+    fireTextDocSave(fsPath) {
+      const doc = { uri: Uri.file(fsPath) };
+      saveDocListeners.forEach((cb) => cb(doc));
     }
   };
 }
@@ -189,6 +198,7 @@ function createMockWebviewPanel() {
 
   const panel = {
     active: true,
+    visible: true,
     webview,
     onDidChangeViewState(cb) {
       viewStateListeners.add(cb);
@@ -208,8 +218,14 @@ function createMockWebviewPanel() {
         await cb(msg);
       }
     },
+    fireViewStateChange() {
+      for (const cb of [...viewStateListeners]) {
+        cb({ webviewPanel: panel });
+      }
+    },
     disposePanel() {
       panel.active = false;
+      panel.visible = false;
       for (const cb of [...disposeListeners]) {
         cb();
       }
@@ -1108,6 +1124,139 @@ test('VS Code Live Theme Sync & Webview Bridge Override Attribute (Issue #80)', 
     assert.equal(bridgeAttrs['data-theme'], 'dark');
     assert.equal(bridgeAttrs['data-theme-override'], undefined);
     assert.equal(bridge.storage.getItem('weavemx-ui-theme'), null);
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('VS Code Viewer Crawl Coalescing, View Raw Markdown Sync & openViewer Guard (Issue #81)', async () => {
+  const extPkg = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'package.json'), 'utf8'));
+  const paletteMenus = extPkg.contributes?.menus?.commandPalette || [];
+  assert.ok(
+    paletteMenus.some((m) => m.command === 'weavemx.openViewer' && m.when === 'resourceFilename == weave.md'),
+    'package.json must restrict weavemx.openViewer in commandPalette to resourceFilename == weave.md'
+  );
+  assert.ok(
+    paletteMenus.some((m) => m.command === 'weavemx.viewRawMarkdown' && m.when === 'activeCustomEditorId == weavemx.viewer'),
+    'package.json must restrict weavemx.viewRawMarkdown in commandPalette to activeCustomEditorId == weavemx.viewer'
+  );
+
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-vsce-81-'));
+  try {
+    const run1 = path.join(tmpWs, 'runs', 'run_alpha');
+    const run2 = path.join(tmpWs, 'runs', 'run_beta');
+    fs.mkdirSync(path.join(run1, 'stage01_init'), { recursive: true });
+    fs.mkdirSync(path.join(run2, 'stage01_init'), { recursive: true });
+    const weave1 = path.join(run1, 'weave.md');
+    const weave2 = path.join(run2, 'weave.md');
+    const nonWeavePkg = path.join(tmpWs, 'package.json');
+    fs.writeFileSync(weave1, '---\ntype: "orchestrator"\nstatus: "stage01_init/in_progress"\n---\n', 'utf8');
+    fs.writeFileSync(weave2, '---\ntype: "orchestrator"\nstatus: "stage01_init/completed"\n---\n', 'utf8');
+    fs.writeFileSync(nonWeavePkg, '{"name":"demo"}\n', 'utf8');
+
+    const mockHost = createMockVscode(tmpWs);
+    const warnings = [];
+    let dialogResult = null;
+    mockHost.vscodeApi.window.showWarningMessage = async (msg) => {
+      warnings.push(msg);
+    };
+    mockHost.vscodeApi.window.showOpenDialog = async () => dialogResult;
+
+    let crawlCount = 0;
+    const baseMods = await viewerExt.loadPanelCoreModules(EXT_DIR);
+    const spiedLoader = async () => ({
+      ...baseMods,
+      evaluatePipelineStages(...args) {
+        crawlCount += 1;
+        return baseMods.evaluatePipelineStages(...args);
+      }
+    });
+
+    const subscriptions = [];
+    const activatedProvider = viewerExt.activate({ extensionPath: EXT_DIR, subscriptions }, mockHost.vscodeApi);
+    activatedProvider.moduleLoader = spiedLoader;
+    activatedProvider.watcherDebounceMs = 0;
+
+    const panel1 = createMockWebviewPanel();
+    const doc1 = { uri: mockHost.vscodeApi.Uri.file(weave1) };
+    await activatedProvider.resolveCustomTextEditor(doc1, panel1.panel);
+    assert.equal(crawlCount, 1, 'Initial resolveCustomTextEditor must crawl disk exactly once');
+
+    // 1. Webview 'ready' with matching initialContextDir reuses initialPayload without a second disk crawl
+    await panel1.sendFromWebview({ type: 'ready', contextDir: run1 });
+    assert.equal(crawlCount, 1, 'ready message matching initialContextDir must NOT crawl disk a second time');
+    assert.equal(panel1.postedMessages.length, 1);
+
+    // Explicit requestPipeline performs a fresh crawl
+    await panel1.sendFromWebview({ type: 'requestPipeline', contextDir: run1 });
+    assert.equal(crawlCount, 2);
+
+    // 2. Unsaved keystrokes (onDidChangeTextDocument) do NOT trigger disk crawls, while onDidSaveTextDocument does
+    mockHost.fireTextDocChange(weave1);
+    mockHost.fireTextDocChange(weave1);
+    assert.equal(crawlCount, 2, 'Unsaved keystroke changes must not trigger full pipeline disk crawls');
+
+    mockHost.fireTextDocSave(weave1);
+    assert.equal(crawlCount, 3, 'Saving weave.md must trigger a pipeline refresh');
+
+    // 3. Hidden tabs coalesce multiple watcher/save notifications into zero background crawls, flushing once when visible
+    panel1.panel.visible = false;
+    panel1.panel.active = false;
+    mockHost.watchers[0].fireChange(doc1.uri);
+    mockHost.watchers[1].fireChange(mockHost.vscodeApi.Uri.file(path.join(run1, 'stage01_init', 'draft.md')));
+    mockHost.fireTextDocSave(weave1);
+    assert.equal(crawlCount, 3, 'Hidden webview tabs must coalesce watcher events without crawling disk');
+
+    panel1.panel.visible = true;
+    panel1.panel.active = true;
+    panel1.fireViewStateChange();
+    assert.equal(crawlCount, 4, 'Re-showing a hidden tab with pending changes must flush exactly one disk crawl');
+    panel1.fireViewStateChange();
+    assert.equal(crawlCount, 4, 'Subsequent view-state change without new file events must not crawl again');
+
+    // 4. Switching run via selectContext syncs editor-title "View Raw Markdown" (which passes original doc1.uri!)
+    await panel1.sendFromWebview({ type: 'selectContext', contextDir: run2 });
+    mockHost.executedCommands.length = 0;
+    await mockHost.vscodeApi.commands.executeCommand('weavemx.viewRawMarkdown', doc1.uri);
+    const rawOpenCalls = mockHost.executedCommands.filter((c) => c.id === 'vscode.openWith' && c.args[1] === 'default');
+    assert.equal(rawOpenCalls.length, 1);
+    assert.equal(
+      path.resolve(rawOpenCalls[0].args[0].fsPath),
+      path.resolve(weave2),
+      'Editor-title View Raw Markdown must open the selected run weave.md rather than stale initial tab URI'
+    );
+
+    // 5. Disposing all viewer panels clears getActiveTargetUri() to null
+    assert.equal(path.resolve(activatedProvider.getActiveTargetUri().fsPath), path.resolve(weave2));
+    panel1.disposePanel();
+    assert.equal(activatedProvider.getActiveTargetUri(), null, 'Disposing last panel must clear _activeTargetUri');
+
+    // 6. weavemx.openViewer refuses to force non-weave.md files (e.g. package.json) into weavemx.viewer
+    mockHost.executedCommands.length = 0;
+    mockHost.vscodeApi.window.activeTextEditor = { document: { uri: mockHost.vscodeApi.Uri.file(nonWeavePkg) } };
+    dialogResult = null;
+    await mockHost.vscodeApi.commands.executeCommand('weavemx.openViewer');
+    assert.equal(
+      mockHost.executedCommands.some((c) => c.id === 'vscode.openWith' && c.args[1] === 'weavemx.viewer'),
+      false,
+      'weavemx.openViewer must never open package.json in weavemx.viewer'
+    );
+    assert.equal(warnings.length, 1);
+
+    // Even when passed a non-weave.md URI explicitly, openViewer blocks it unless file picker selects weave.md
+    dialogResult = [mockHost.vscodeApi.Uri.file(nonWeavePkg)];
+    await mockHost.vscodeApi.commands.executeCommand('weavemx.openViewer', mockHost.vscodeApi.Uri.file(nonWeavePkg));
+    assert.equal(
+      mockHost.executedCommands.some((c) => c.id === 'vscode.openWith' && c.args[1] === 'weavemx.viewer'),
+      false
+    );
+
+    // Picking a valid weave.md in showOpenDialog opens it in weavemx.viewer
+    dialogResult = [mockHost.vscodeApi.Uri.file(weave2)];
+    await mockHost.vscodeApi.commands.executeCommand('weavemx.openViewer');
+    const pickedOpen = mockHost.executedCommands.find((c) => c.id === 'vscode.openWith' && c.args[1] === 'weavemx.viewer');
+    assert.ok(pickedOpen);
+    assert.equal(path.resolve(pickedOpen.args[0].fsPath), path.resolve(weave2));
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }

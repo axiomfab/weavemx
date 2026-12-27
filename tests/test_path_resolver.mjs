@@ -455,3 +455,105 @@ test('Ancestor agents Directory & runs/output Context Slug (Issue #62) - preserv
   }
 });
 
+test('Path Variable $-Safety, Colon Splitting, Wildcard Targets & weaveVerify Hardening (Issue #74)', async () => {
+  const { parseInputEntry } = await import('../src/path_resolver.mjs');
+  const { weaveInit, weaveVerify } = await import('../src/status_manager.mjs');
+  const { handleMessage } = await import('../src/mcp_server.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-issue74-'));
+
+  try {
+    // 1. substitutePathVariables preserves literal $, $$, $&, $`, $' and literal $RUN_DIR$ in root paths
+    const dollarRoots = {
+      workspaceRoot: '\\\\host\\C$\\repo_$$_$&_$\'_$`_$RUN_DIR$',
+      contextDir: '/tmp/runs/topic_$$_slug_$&',
+      agentDir: '/tmp/runs/topic_$$_slug_$&/agents/w_$1'
+    };
+    assert.equal(
+      substitutePathVariables('${PROJECT_DIR}/prompts/a.md', dollarRoots),
+      '\\\\host\\C$\\repo_$$_$&_$\'_$`_$RUN_DIR$/prompts/a.md'
+    );
+    assert.equal(
+      substitutePathVariables('${RUN_DIR}/01_draft.md', dollarRoots),
+      '/tmp/runs/topic_$$_slug_$&/01_draft.md'
+    );
+    assert.equal(
+      substitutePathVariables('$AGENT_DIR$/local.md', dollarRoots),
+      '/tmp/runs/topic_$$_slug_$&/agents/w_$1/local.md'
+    );
+
+    // 2. parseInputEntry supports colons in <Name>/<local> while preserving standalone Windows paths
+    assert.deepEqual(parseInputEntry('C:/ws/agent/a.md'), { name: null, rawPath: 'C:/ws/agent/a.md' });
+    assert.deepEqual(parseInputEntry('C:/ws/agent/a.md: C:/ws/run/b.md'), {
+      name: 'C:/ws/agent/a.md',
+      rawPath: 'C:/ws/run/b.md'
+    });
+    assert.deepEqual(parseInputEntry('Part 1:2: ../writer/draft.md'), {
+      name: 'Part 1:2',
+      rawPath: '../writer/draft.md'
+    });
+    assert.throws(() => parseInputEntry(': ../writer/draft.md'), /CRITICAL: Invalid named input entry/);
+
+    // 3. verifyOutputFiles rejects wildcards in target directory segments and target-only wildcards
+    const wsRoot = path.join(tmp, 'ws');
+    const runDir = path.join(wsRoot, 'runs', 'show_74');
+    const writerDir = path.join(runDir, 'stage01_editorial', 'agents', 'writer');
+    fs.mkdirSync(writerDir, { recursive: true });
+    fs.writeFileSync(path.join(writerDir, 'draft_01.md'), '# Draft 01', 'utf-8');
+    fs.writeFileSync(path.join(writerDir, 'single.md'), '# Single', 'utf-8');
+
+    assert.throws(
+      () => verifyOutputFiles(writerDir, ['draft_*.md: ${RUN_DIR}/dir_*/']),
+      /CRITICAL: Promoted output target directory .* cannot contain '\*' wildcards/
+    );
+    assert.throws(
+      () => verifyOutputFiles(writerDir, ['draft_*.md: ${RUN_DIR}/dir_*/out_*.md']),
+      /CRITICAL: Promoted output target .* cannot contain '\*' wildcards in directory segments/
+    );
+    assert.throws(
+      () => verifyOutputFiles(writerDir, ['single.md: ${RUN_DIR}/*_single.md']),
+      /CRITICAL: Non-wildcard local output .* cannot map to wildcard target/
+    );
+
+    // 4. weaveVerify rejects '.agent/agents/' substring false-positives, preserves '__proto__' input key, and rethrows unresolvable ${RUN_DIR}
+    weaveInit(writerDir, 'agent', 'initialized', '.agent/agents/stage1_writer.md', ['__proto__: single.md']);
+    assert.throws(() => weaveVerify(writerDir, 'agent'), /CRITICAL: Identity mismatch/);
+    assert.throws(() => weaveVerify(writerDir, 'agents'), /CRITICAL: Identity mismatch/);
+    const verifiedOk = weaveVerify(writerDir, 'stage1_writer');
+    assert.equal(verifiedOk.agent_id, 'writer');
+    assert.equal(Object.getPrototypeOf(verifiedOk.resolved_inputs), Object.prototype);
+    assert.equal(Object.hasOwn(verifiedOk.resolved_inputs, '__proto__'), true);
+    assert.equal(Object.getOwnPropertyDescriptor(verifiedOk.resolved_inputs, '__proto__').value, path.join(writerDir, 'single.md'));
+    assert.equal(({}).single, undefined);
+
+    // MCP weave_verify rejects expected_role: "" instead of coercing to null
+    let mcpResp = null;
+    const origWrite = process.stdout.write;
+    try {
+      process.stdout.write = (chunk) => {
+        mcpResp = JSON.parse(chunk.trim());
+        return true;
+      };
+      handleMessage({
+        jsonrpc: '2.0',
+        id: 7401,
+        method: 'tools/call',
+        params: { name: 'weave_verify', arguments: { dir: writerDir, expected_role: '' } }
+      });
+    } finally {
+      process.stdout.write = origWrite;
+    }
+    assert.equal(mcpResp.result.isError, true);
+    assert.match(mcpResp.result.content[0].text, /CRITICAL: Expected agent identifier must be a non-empty string/);
+
+    // Unresolvable ${RUN_DIR} outside runs/output/ rethrows instead of masquerading as Pending inputs
+    const orphanAgent = path.join(tmp, 'orphan_worker');
+    weaveInit(orphanAgent, 'agent', 'initialized', '.agent/agents/orphan.md', ['${RUN_DIR}/01_setup.md']);
+    assert.throws(
+      () => weaveVerify(orphanAgent),
+      /CRITICAL: Unable to resolve \$\{RUN_DIR\}; could not infer run context directory/
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

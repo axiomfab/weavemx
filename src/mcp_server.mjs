@@ -174,7 +174,9 @@ export function handleMessage(msg) {
         if (!targetDir || typeof targetDir !== 'string') {
           throw new Error("CRITICAL: 'dir' argument is required and must be an absolute path.");
         }
-        const expectedRole = args.expected_role || args.expected_id || null;
+        const expectedRole = isPresent(args.expected_role)
+          ? args.expected_role
+          : (isPresent(args.expected_id) ? args.expected_id : null);
         const res = weaveVerify(targetDir, expectedRole);
         const pendingSummary = res.pending_inputs && res.pending_inputs.length > 0
           ? ` | Pending inputs (not on disk yet — HALT if required for current task): ${JSON.stringify(res.pending_inputs)}`

@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const WILDCARD_REGEX_FLAGS = (process.platform === 'win32' || process.platform === 'darwin') ? 'i' : '';
+
 /**
  * Parses an input entry string into an optional logical name and raw path pattern.
  * Supports "- Draft: ../writer/draft.md" -> { name: "Draft", rawPath: "../writer/draft.md" }
- * while preserving Windows drive letters like "C:/..." or "C:\\..." as rawPath.
+ * as well as colons in `<local>` / `<Name>` (e.g. "C:/ws/a.md: C:/ws/b.md" or "Part 1:2: ../a.md")
+ * while preserving standalone Windows drive paths like "C:/..." or "C:\\..." as rawPath.
  * @param {string} entry
  * @returns {{ name: string | null, rawPath: string }}
  */
@@ -13,9 +16,12 @@ export function parseInputEntry(entry) {
     throw new TypeError('CRITICAL: Input entry must be a non-empty string.');
   }
   const trimmed = entry.trim();
-  // Match "<Label>: <path>" where Label is at least 2 chars (or 1 char if followed by ": " with space)
-  // so Windows drive letters like "C:/foo" or "C:\foo" are not mistaken for labels.
-  const match = trimmed.match(/^([^:]+):\s+(.+)$/);
+  if (/^:\s*/.test(trimmed)) {
+    throw new Error(`CRITICAL: Invalid named input entry '${entry}'. Expected '<Name>: <path>'.`);
+  }
+  // Split on the first ':<whitespace>' separator so colons without trailing whitespace
+  // (such as Windows drive letters 'C:/foo' or labels like 'Part 1:2') remain intact.
+  const match = trimmed.match(/^(.+?):\s+(.+)$/);
   if (match) {
     const name = match[1].trim();
     const rawPath = match[2].trim();
@@ -195,7 +201,7 @@ export function isPathWithinRoot(candidatePath, rootDir, allowEqual = true) {
  */
 function wildcardToRegExp(pattern) {
   const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`, 'i');
+  return new RegExp(`^${escaped}$`, WILDCARD_REGEX_FLAGS);
 }
 
 /**
@@ -288,30 +294,26 @@ export function substitutePathVariables(targetPath, roots) {
   }
   const { workspaceRoot, contextDir, agentDir } = roots;
 
-  let resolved = targetPath;
-
-  if (resolved.includes('${PROJECT_DIR}') || resolved.includes('$PROJECT_DIR$')) {
-    if (!workspaceRoot) {
-      throw new Error('CRITICAL: Unable to resolve ${PROJECT_DIR}; could not infer workspace root.');
+  const PATH_VAR_REGEX = /\$\{(PROJECT_DIR|RUN_DIR|AGENT_DIR)\}|\$(PROJECT_DIR|RUN_DIR|AGENT_DIR)\$/g;
+  return targetPath.replace(PATH_VAR_REGEX, (_match, bracedName, delimitedName) => {
+    const varName = bracedName || delimitedName;
+    if (varName === 'PROJECT_DIR') {
+      if (!workspaceRoot) {
+        throw new Error('CRITICAL: Unable to resolve ${PROJECT_DIR}; could not infer workspace root.');
+      }
+      return workspaceRoot;
     }
-    resolved = resolved.replace(/\$\{PROJECT_DIR\}|\$PROJECT_DIR\$/g, workspaceRoot);
-  }
-
-  if (resolved.includes('${RUN_DIR}') || resolved.includes('$RUN_DIR$')) {
-    if (!contextDir) {
-      throw new Error('CRITICAL: Unable to resolve ${RUN_DIR}; could not infer run context directory.');
+    if (varName === 'RUN_DIR') {
+      if (!contextDir) {
+        throw new Error('CRITICAL: Unable to resolve ${RUN_DIR}; could not infer run context directory.');
+      }
+      return contextDir;
     }
-    resolved = resolved.replace(/\$\{RUN_DIR\}|\$RUN_DIR\$/g, contextDir);
-  }
-
-  if (resolved.includes('${AGENT_DIR}') || resolved.includes('$AGENT_DIR$')) {
     if (!agentDir) {
       throw new Error('CRITICAL: Unable to resolve ${AGENT_DIR}; could not infer agent directory.');
     }
-    resolved = resolved.replace(/\$\{AGENT_DIR\}|\$AGENT_DIR\$/g, agentDir);
-  }
-
-  return resolved;
+    return agentDir;
+  });
 }
 
 /**
@@ -433,6 +435,15 @@ export function verifyOutputFiles(resolvedDir, outputs) {
       const subLocal = substitutePathVariables(localPart, roots);
       const subTarget = substitutePathVariables(targetPart, roots);
       const isTargetDir = subTarget.endsWith('/') || subTarget.endsWith('\\');
+      if (isTargetDir && subTarget.includes('*')) {
+        throw new Error(`CRITICAL: Promoted output target directory '${targetPart}' cannot contain '*' wildcards.`);
+      }
+      if (!isTargetDir && path.dirname(subTarget).includes('*')) {
+        throw new Error(`CRITICAL: Promoted output target '${targetPart}' cannot contain '*' wildcards in directory segments.`);
+      }
+      if (!subLocal.includes('*') && subTarget.includes('*')) {
+        throw new Error(`CRITICAL: Non-wildcard local output '${localPart}' cannot map to wildcard target '${targetPart}'.`);
+      }
       const absTarget = path.isAbsolute(subTarget) ? path.resolve(subTarget) : path.resolve(canonicalAgentDir, subTarget);
 
       const probeLocal = path.isAbsolute(subLocal)
@@ -509,7 +520,7 @@ export function verifyOutputFiles(resolvedDir, outputs) {
           const escapedBase = path.basename(subLocal)
             .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
             .replace(/\*/g, '(.*)');
-          const captureRegex = new RegExp(`^${escapedBase}$`, 'i');
+          const captureRegex = new RegExp(`^${escapedBase}$`, WILDCARD_REGEX_FLAGS);
           const targetDir = path.dirname(absTarget);
           const targetBasePattern = path.basename(subTarget);
           fs.mkdirSync(targetDir, { recursive: true });

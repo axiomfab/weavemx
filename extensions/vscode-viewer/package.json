@@ -70,6 +70,16 @@
           "when": "resourceFilename == weave.md && activeCustomEditorId != weavemx.viewer",
           "group": "navigation@1"
         }
+      ],
+      "commandPalette": [
+        {
+          "command": "weavemx.openViewer",
+          "when": "resourceFilename == weave.md"
+        },
+        {
+          "command": "weavemx.viewRawMarkdown",
+          "when": "activeCustomEditorId == weavemx.viewer"
+        }
       ]
     }
   }

@@ -486,6 +486,9 @@ class WeaveCustomEditorProvider {
     this.watcherDebounceMs = options.watcherDebounceMs ?? 50;
     this._modsPromise = null;
     this._activeTargetUri = null;
+    /** @type {Map<object, { docKey: string, getTargetUri: () => import('vscode').Uri, isActive: () => boolean, orderSeq: number }>} */
+    this._panelSessions = new Map();
+    this._sessionOrderCounter = 0;
   }
 
   /**
@@ -500,11 +503,82 @@ class WeaveCustomEditorProvider {
   }
 
   /**
+   * Normalizes a filesystem path for case-appropriate session lookup.
+   * @param {string} fsPath
+   * @returns {string}
+   */
+  _normalizeSessionPathKey(fsPath) {
+    const resolved = path.resolve(fsPath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+
+  /**
+   * Recomputes `_activeTargetUri` from currently live `webviewPanel` sessions, clearing it when all panels close.
+   * @returns {void}
+   */
+  _syncActiveTargetUri() {
+    if (this._panelSessions.size === 0) {
+      this._activeTargetUri = null;
+      return;
+    }
+    let bestSession = null;
+    for (const session of this._panelSessions.values()) {
+      if (!bestSession) {
+        bestSession = session;
+        continue;
+      }
+      const curActive = session.isActive();
+      const bestActive = bestSession.isActive();
+      if (curActive !== bestActive) {
+        if (curActive) bestSession = session;
+      } else if (session.orderSeq >= bestSession.orderSeq) {
+        bestSession = session;
+      }
+    }
+    this._activeTargetUri = bestSession ? bestSession.getTargetUri() : null;
+  }
+
+  /**
    * Returns the most recently active `weave.md` URI across open WeaveMX Custom Editor panels.
    * @returns {import('vscode').Uri | null}
    */
   getActiveTargetUri() {
+    this._syncActiveTargetUri();
     return this._activeTargetUri;
+  }
+
+  /**
+   * Resolves the current `weave.md` target URI for `"View Raw Markdown"` (`weavemx.viewRawMarkdown`).
+   * When invoked from the editor-title toolbar, VS Code passes the tab's original `document.uri`;
+   * matching that URI against live panel sessions ensures run switches via `#show-select` open the
+   * selected run's `weave.md` rather than the initial tab's `document.uri`.
+   * @param {import('vscode').Uri | null | undefined} [uri]
+   * @returns {import('vscode').Uri | null}
+   */
+  resolveRawMarkdownTarget(uri) {
+    if (uri && typeof uri.fsPath === 'string' && uri.fsPath.trim()) {
+      const targetKey = this._normalizeSessionPathKey(uri.fsPath);
+      let matched = null;
+      for (const session of this._panelSessions.values()) {
+        if (session.docKey !== targetKey) continue;
+        if (!matched) {
+          matched = session;
+          continue;
+        }
+        const curActive = session.isActive();
+        const bestActive = matched.isActive();
+        if (curActive !== bestActive) {
+          if (curActive) matched = session;
+        } else if (session.orderSeq >= matched.orderSeq) {
+          matched = session;
+        }
+      }
+      if (matched) {
+        return matched.getTargetUri();
+      }
+      return uri;
+    }
+    return this.getActiveTargetUri();
   }
 
   /**
@@ -540,6 +614,7 @@ class WeaveCustomEditorProvider {
     const inferred = inferContextAndWorkspace(document.uri.fsPath, vscodeWsRoot, mods.inferLookupRoots);
     const workspaceRoot = inferred.workspaceRoot;
     let currentContextDir = inferred.contextDir;
+    const initialContextDir = currentContextDir;
     const initialFocusStageNum = inferred.focusStageNum;
     const initialFocusCardId = inferred.focusCardId;
 
@@ -551,9 +626,15 @@ class WeaveCustomEditorProvider {
       }
     };
 
-    const normalizeRootKey = (p) => {
-      const resolved = path.resolve(p);
-      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    const normalizeRootKey = (p) => this._normalizeSessionPathKey(p);
+
+    const isSameContextPath = (a, b) => {
+      if (typeof a !== 'string' || typeof b !== 'string') return false;
+      const normA = a.replace(/\\/g, '/');
+      const normB = b.replace(/\\/g, '/');
+      return process.platform === 'win32'
+        ? normA.toLowerCase() === normB.toLowerCase()
+        : normA === normB;
     };
 
     const effectiveInitialWs = mods.resolveEffectiveWorkspace(workspaceRoot, currentContextDir);
@@ -599,8 +680,6 @@ class WeaveCustomEditorProvider {
       localResourceRoots: localRoots
     };
 
-    this._activeTargetUri = document.uri;
-
     const toWebviewMediaUri = (absFilePath) =>
       webviewPanel.webview.asWebviewUri(vscode.Uri.file(absFilePath)).toString();
 
@@ -640,6 +719,20 @@ class WeaveCustomEditorProvider {
       return document.uri;
     };
 
+    const panelSession = {
+      docKey: normalizeRootKey(document.uri.fsPath),
+      getTargetUri: () => resolveTargetWeaveUri(currentContextDir),
+      isActive: () => webviewPanel.active !== false,
+      orderSeq: ++this._sessionOrderCounter
+    };
+    this._panelSessions.set(webviewPanel, panelSession);
+    this._syncActiveTargetUri();
+
+    const touchPanelSession = () => {
+      panelSession.orderSeq = ++this._sessionOrderCounter;
+      this._syncActiveTargetUri();
+    };
+
     const resolveVscodeThemeMode = (colorTheme) => {
       const kind = colorTheme?.kind;
       const lightKind = vscode.ColorThemeKind?.Light ?? 1;
@@ -649,6 +742,7 @@ class WeaveCustomEditorProvider {
     const initialTheme = resolveVscodeThemeMode(vscode.window?.activeColorTheme);
 
     const initialPayload = computePayload(true);
+    let initialPayloadFresh = true;
     webviewPanel.webview.html = renderWebviewHtml({
       webview: webviewPanel.webview,
       vscodeApi: vscode,
@@ -660,11 +754,13 @@ class WeaveCustomEditorProvider {
     });
 
     let disposed = false;
+    let pendingHiddenUpdate = false;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let debounceTimer = null;
 
     const pushUpdateNow = async (includeInitialFocus = false) => {
       if (disposed) return;
+      initialPayloadFresh = false;
       try {
         const payload = computePayload(includeInitialFocus);
         await webviewPanel.webview.postMessage({ type: 'pipelineUpdate', payload });
@@ -675,6 +771,15 @@ class WeaveCustomEditorProvider {
 
     const schedulePushUpdate = () => {
       if (disposed) return;
+      initialPayloadFresh = false;
+      if (webviewPanel.visible === false) {
+        pendingHiddenUpdate = true;
+        if (debounceTimer !== null) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+        }
+        return;
+      }
       if (this.watcherDebounceMs === 0) {
         void pushUpdateNow(false);
         return;
@@ -684,6 +789,10 @@ class WeaveCustomEditorProvider {
       }
       debounceTimer = setTimeout(() => {
         debounceTimer = null;
+        if (webviewPanel.visible === false) {
+          pendingHiddenUpdate = true;
+          return;
+        }
         void pushUpdateNow(false);
       }, this.watcherDebounceMs);
     };
@@ -695,9 +804,20 @@ class WeaveCustomEditorProvider {
         if (typeof msg.contextDir === 'string' && msg.contextDir.trim()) {
           const candidate = path.resolve(msg.contextDir.trim());
           if (isAllowedContextCandidate(candidate, true)) {
-            currentContextDir = candidate.replace(/\\/g, '/');
-            this._activeTargetUri = resolveTargetWeaveUri(currentContextDir);
+            const nextContextDir = candidate.replace(/\\/g, '/');
+            if (!isSameContextPath(nextContextDir, currentContextDir)) {
+              currentContextDir = nextContextDir;
+              initialPayloadFresh = false;
+            }
+            touchPanelSession();
           }
+        }
+        if (msg.type === 'ready' && initialPayloadFresh && isSameContextPath(currentContextDir, initialContextDir)) {
+          initialPayloadFresh = false;
+          if (!disposed) {
+            await webviewPanel.webview.postMessage({ type: 'pipelineUpdate', payload: initialPayload });
+          }
+          return;
         }
         await pushUpdateNow(msg.type === 'ready');
         return;
@@ -710,7 +830,8 @@ class WeaveCustomEditorProvider {
           return;
         }
         currentContextDir = candidate.replace(/\\/g, '/');
-        this._activeTargetUri = resolveTargetWeaveUri(currentContextDir);
+        initialPayloadFresh = false;
+        touchPanelSession();
         await pushUpdateNow(false);
         return;
       }
@@ -747,8 +868,15 @@ class WeaveCustomEditorProvider {
 
     if (typeof webviewPanel.onDidChangeViewState === 'function') {
       const viewStateSub = webviewPanel.onDidChangeViewState(() => {
-        if (!disposed && webviewPanel.active) {
-          this._activeTargetUri = resolveTargetWeaveUri(currentContextDir);
+        if (disposed) return;
+        if (webviewPanel.active) {
+          touchPanelSession();
+        } else {
+          this._syncActiveTargetUri();
+        }
+        if (webviewPanel.visible !== false && pendingHiddenUpdate) {
+          pendingHiddenUpdate = false;
+          schedulePushUpdate();
         }
       });
       if (viewStateSub && typeof viewStateSub.dispose === 'function') {
@@ -776,13 +904,14 @@ class WeaveCustomEditorProvider {
       }
     }
 
-    if (vscode.workspace && typeof vscode.workspace.onDidChangeTextDocument === 'function') {
-      const docSub = vscode.workspace.onDidChangeTextDocument((e) => {
-        if (disposed || !e || !e.document || !e.document.uri) return;
-        const changedPath = e.document.uri.fsPath || '';
+    if (vscode.workspace && typeof vscode.workspace.onDidSaveTextDocument === 'function') {
+      const docSub = vscode.workspace.onDidSaveTextDocument((evtOrDoc) => {
+        const savedDoc = evtOrDoc?.uri ? evtOrDoc : evtOrDoc?.document;
+        if (disposed || !savedDoc || !savedDoc.uri) return;
+        const savedPath = savedDoc.uri.fsPath || '';
         if (
-          path.basename(changedPath).toLowerCase() === 'weave.md' ||
-          /[\\/](runs|output)[\\/]/i.test(changedPath)
+          path.basename(savedPath).toLowerCase() === 'weave.md' ||
+          /[\\/](runs|output)[\\/]/i.test(savedPath)
         ) {
           schedulePushUpdate();
         }
@@ -794,6 +923,9 @@ class WeaveCustomEditorProvider {
 
     webviewPanel.onDidDispose(() => {
       disposed = true;
+      pendingHiddenUpdate = false;
+      this._panelSessions.delete(webviewPanel);
+      this._syncActiveTargetUri();
       if (debounceTimer !== null) {
         clearTimeout(debounceTimer);
         debounceTimer = null;
@@ -805,6 +937,20 @@ class WeaveCustomEditorProvider {
       }
     });
   }
+}
+
+/**
+ * Checks whether a candidate VS Code URI targets a `weave.md` manifest file.
+ * @param {unknown} candidateUri
+ * @returns {candidateUri is import('vscode').Uri}
+ */
+function isWeaveManifestUri(candidateUri) {
+  return Boolean(
+    candidateUri &&
+    typeof candidateUri === 'object' &&
+    typeof candidateUri.fsPath === 'string' &&
+    path.basename(candidateUri.fsPath).toLowerCase() === 'weave.md'
+  );
 }
 
 /**
@@ -829,7 +975,7 @@ function activate(context, vscodeOverride) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand(CMD_VIEW_RAW_MARKDOWN, async (uri) => {
-      const target = uri || provider.getActiveTargetUri() || vscode.window.activeTextEditor?.document?.uri;
+      const target = provider.resolveRawMarkdownTarget(uri) || vscode.window?.activeTextEditor?.document?.uri;
       if (target) {
         await vscode.commands.executeCommand('vscode.openWith', target, 'default');
       }
@@ -838,9 +984,39 @@ function activate(context, vscodeOverride) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand(CMD_OPEN_VIEWER, async (uri) => {
-      const target = uri || vscode.window.activeTextEditor?.document?.uri || provider.getActiveTargetUri();
-      if (target) {
+      let target = null;
+      if (uri !== undefined && uri !== null) {
+        target = isWeaveManifestUri(uri) ? uri : null;
+      } else if (vscode.window?.activeTextEditor?.document?.uri) {
+        const activeUri = vscode.window.activeTextEditor.document.uri;
+        target = isWeaveManifestUri(activeUri) ? activeUri : null;
+      } else {
+        const lastWeaveUri = provider.getActiveTargetUri();
+        target = isWeaveManifestUri(lastWeaveUri) ? lastWeaveUri : null;
+      }
+
+      if (!target && vscode.window && typeof vscode.window.showOpenDialog === 'function') {
+        const defaultUri = vscode.workspace?.workspaceFolders?.[0]?.uri;
+        const picked = await vscode.window.showOpenDialog({
+          canSelectMany: false,
+          canSelectFiles: true,
+          canSelectFolders: false,
+          openLabel: 'Open weave.md in WeaveMX',
+          ...(defaultUri ? { defaultUri } : {}),
+          filters: { 'WeaveMX Manifest': ['md'] }
+        });
+        if (Array.isArray(picked) && isWeaveManifestUri(picked[0])) {
+          target = picked[0];
+        }
+      }
+
+      if (isWeaveManifestUri(target)) {
         await vscode.commands.executeCommand('vscode.openWith', target, VIEW_TYPE);
+        return;
+      }
+
+      if (vscode.window && typeof vscode.window.showWarningMessage === 'function') {
+        await vscode.window.showWarningMessage('WeaveMX Viewer can only open weave.md pipeline manifests.');
       }
     })
   );
@@ -858,6 +1034,7 @@ module.exports = {
   VIEW_TYPE,
   CMD_VIEW_RAW_MARKDOWN,
   CMD_OPEN_VIEWER,
+  isWeaveManifestUri,
   activate,
   deactivate,
   resolvePanelAssetsRoot,

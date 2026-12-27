@@ -122,8 +122,15 @@ export function handleMessage(msg) {
   }
 
   if (method === 'tools/call') {
-    const { name, arguments: args = {} } = params || {};
+    const name = params?.name;
     try {
+      const rawArgs = params?.arguments;
+      if (rawArgs !== undefined && rawArgs !== null && (typeof rawArgs !== 'object' || Array.isArray(rawArgs))) {
+        throw new TypeError("CRITICAL: 'arguments' must be a plain object when provided.");
+      }
+      const args = rawArgs ?? {};
+      const isPresent = (val) => val !== undefined && val !== null;
+
       let resultText = '';
       if (name === 'weave_init' || name === 'status_init') {
         const targetDir = args.dir;
@@ -131,13 +138,13 @@ export function handleMessage(msg) {
           throw new Error("CRITICAL: 'dir' argument is required and must be an absolute path.");
         }
         const initOptions = {
-          ...(args.type !== undefined ? { type: args.type } : {}),
-          ...(args.status !== undefined ? { status: args.status } : {}),
-          ...(args.instructions_file !== undefined ? { instructions_file: args.instructions_file } : {}),
-          ...(args.inputs !== undefined ? { inputs: args.inputs } : {}),
-          ...(args.outputs !== undefined ? { outputs: args.outputs } : {}),
-          ...(args.conversation_id !== undefined ? { conversation_id: args.conversation_id } : {}),
-          ...(args.reset !== undefined ? { reset: args.reset } : {})
+          ...(isPresent(args.type) ? { type: args.type } : {}),
+          ...(isPresent(args.status) ? { status: args.status } : {}),
+          ...(isPresent(args.instructions_file) ? { instructions_file: args.instructions_file } : {}),
+          ...(isPresent(args.inputs) ? { inputs: args.inputs } : {}),
+          ...(isPresent(args.outputs) ? { outputs: args.outputs } : {}),
+          ...(isPresent(args.conversation_id) ? { conversation_id: args.conversation_id } : {}),
+          ...(isPresent(args.reset) ? { reset: args.reset } : {})
         };
         const res = weaveInit(targetDir, initOptions);
         resultText = res.message;
@@ -147,15 +154,17 @@ export function handleMessage(msg) {
           throw new Error("CRITICAL: 'dir' argument is required and must be an absolute path.");
         }
         const status = args.status;
-        const progress = args.progress || null;
-        const outputs = args.outputs !== undefined ? args.outputs : (args.deliverable !== undefined ? args.deliverable : null);
-        const hasConversationId = args.conversation_id !== undefined;
-        if ((status === undefined || status === null) && !hasConversationId) {
+        const progress = isPresent(args.progress) ? args.progress : null;
+        const outputs = isPresent(args.outputs)
+          ? args.outputs
+          : (isPresent(args.deliverable) ? args.deliverable : null);
+        const hasConversationId = isPresent(args.conversation_id);
+        if (!isPresent(status) && !hasConversationId) {
           throw new Error("CRITICAL: 'status' argument is required for weave_update (unless recording 'conversation_id').");
         }
         const options = {
-          ...(args.type !== undefined ? { type: args.type } : {}),
-          ...(args.mirror_to !== undefined ? { mirrorTo: args.mirror_to } : {}),
+          ...(isPresent(args.type) ? { type: args.type } : {}),
+          ...(isPresent(args.mirror_to) ? { mirrorTo: args.mirror_to } : {}),
           ...(hasConversationId ? { conversationId: args.conversation_id } : {})
         };
         const res = weaveUpdate(targetDir, status ?? null, progress, outputs, options);
@@ -175,9 +184,9 @@ export function handleMessage(msg) {
           : '';
         resultText = `WEAVE_VERIFY_OK: Agent verified as '${res.agent_id}' (Current status: ${res.status}${inputsSummary})`;
       } else if (name === 'weave_read' || name === 'status_read') {
-        const hasDir = args.dir !== undefined;
-        const hasDirs = args.dirs !== undefined;
-        const hasStageDir = args.stage_dir !== undefined;
+        const hasDir = isPresent(args.dir);
+        const hasDirs = isPresent(args.dirs);
+        const hasStageDir = isPresent(args.stage_dir);
         const targetCount = Number(hasDir) + Number(hasDirs) + Number(hasStageDir);
         if (targetCount === 0) {
           throw new Error("CRITICAL: 'dir' argument is required and must be an absolute path (or provide 'dirs' / 'stage_dir' for batch verification).");
@@ -186,12 +195,13 @@ export function handleMessage(msg) {
           throw new Error("CRITICAL: Provide exactly one of 'dir', 'dirs', or 'stage_dir' to weave_read.");
         }
         const expectedOutputs = args.expected_outputs !== undefined ? args.expected_outputs : args.expected_deliverable;
-        const expectedStatus = args.expected_status !== undefined ? args.expected_status : undefined;
+        const expectedStatus = isPresent(args.expected_status) ? args.expected_status : undefined;
+        const hasMirrorTo = isPresent(args.mirror_to);
         if (hasDir) {
           if (!args.dir || typeof args.dir !== 'string') {
             throw new Error("CRITICAL: 'dir' argument is required and must be an absolute path.");
           }
-          const readOptions = args.mirror_to !== undefined ? { mirrorTo: args.mirror_to } : {};
+          const readOptions = hasMirrorTo ? { mirrorTo: args.mirror_to } : {};
           const res = weaveRead(args.dir, expectedOutputs, expectedStatus, readOptions);
           resultText = JSON.stringify(res, null, 2);
         } else {
@@ -200,7 +210,7 @@ export function handleMessage(msg) {
             ...(hasStageDir ? { stage_dir: args.stage_dir } : {}),
             ...(expectedOutputs !== undefined ? { expected_outputs: expectedOutputs } : {}),
             ...(expectedStatus !== undefined ? { expected_status: expectedStatus } : {}),
-            ...(args.mirror_to !== undefined ? { mirror_to: args.mirror_to } : {})
+            ...(hasMirrorTo ? { mirror_to: args.mirror_to } : {})
           });
           resultText = formatBatchReadResult(batchRes);
         }
@@ -210,7 +220,7 @@ export function handleMessage(msg) {
           throw new Error("CRITICAL: 'directory' argument is required and must be an absolute path.");
         }
         const filterStatus = args.filter_status !== undefined ? args.filter_status : 'initialized';
-        const limit = args.limit !== undefined ? args.limit : undefined;
+        const limit = isPresent(args.limit) ? args.limit : undefined;
         const res = discoverAgents(directory, filterStatus, limit);
         resultText = JSON.stringify(res, null, 2);
       } else {
@@ -229,12 +239,15 @@ export function handleMessage(msg) {
         }
       });
     } catch (err) {
+      const errorText = typeof err?.message === 'string' && err.message.length > 0
+        ? err.message
+        : String(err ?? 'Unknown error');
       return sendLine({
         jsonrpc: '2.0',
         id,
         result: {
           isError: true,
-          content: [{ type: 'text', text: err.message }]
+          content: [{ type: 'text', text: errorText }]
         }
       });
     }

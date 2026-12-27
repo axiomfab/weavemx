@@ -417,3 +417,34 @@ test('readFrontmatterChunk & discoverAgents (Issue #71) - handles 4096-byte chun
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('discoverAgents (Issue #72) - matches filter_status at "/" segment boundaries and treats null, "", and "*" as unfiltered', () => {
+  const root = createTempDir();
+  try {
+    const stageDir = path.join(root, 'stage01_review');
+    weaveInit(path.join(stageDir, 'agents', 'a_plain_completed'), 'agent', 'completed', '.agent/agents/a.md');
+    weaveInit(path.join(stageDir, 'agents', 'b_detail_completed'), 'agent', 'completed/pass', '.agent/agents/b.md');
+    weaveInit(path.join(stageDir, 'agents', 'c_in_progress'), 'agent', 'in_progress/02_draft', '.agent/agents/c.md');
+    weaveInit(path.join(stageDir, 'agents', 'd_initialized'), 'agent', 'initialized', '.agent/agents/d.md');
+
+    // "completed" matches both "completed" and "completed/pass", excluding "in_progress/..." and "initialized"
+    const completedRes = discoverAgents(stageDir, 'completed');
+    assert.deepEqual(completedRes.agents.map((a) => a.agent_id), ['a_plain_completed', 'b_detail_completed']);
+
+    // Trailing slash on filter_status is normalized cleanly
+    const inProgressRes = discoverAgents(stageDir, 'in_progress/');
+    assert.deepEqual(inProgressRes.agents.map((a) => a.agent_id), ['c_in_progress']);
+
+    // Exact sub-segment prefix match does not false-match partial segment names
+    const partialRes = discoverAgents(stageDir, 'comp');
+    assert.equal(partialRes.total_matching, 0);
+
+    // null, "", and "*" all return every discovered agent workspace unfiltered
+    for (const unfiltered of [null, '', '   ', '*']) {
+      const allRes = discoverAgents(stageDir, unfiltered);
+      assert.equal(allRes.total_matching, 4, `Expected unfiltered match for ${JSON.stringify(unfiltered)}`);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

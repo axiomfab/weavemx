@@ -17,6 +17,7 @@ export const TOOLS = [
         },
         type: {
           type: 'string',
+          enum: ['agent', 'orchestrator'],
           description: 'Node type: "agent" or "orchestrator" (default: "agent").'
         },
         status: {
@@ -67,6 +68,7 @@ export const TOOLS = [
         },
         type: {
           type: 'string',
+          enum: ['agent', 'orchestrator'],
           description: 'Node type guard: "agent" or "orchestrator". REQUIRED as "orchestrator" when updating an orchestrator weave.md; subagents omit it. A mismatch with the target weave.md type is rejected.'
         },
         progress: {
@@ -122,6 +124,7 @@ export const TOOLS = [
         },
         dirs: {
           type: 'array',
+          minItems: 1,
           items: { type: 'string' },
           description: 'Non-empty array of absolute paths to agent directories containing weave.md for batch verification (mutually exclusive with dir and stage_dir).'
         },
@@ -159,11 +162,15 @@ export const TOOLS = [
           description: 'Absolute path to the target stage or context directory (e.g. "<workspace_root>/runs/<context_slug>/<stage_slug>").'
         },
         filter_status: {
-          type: 'string',
-          description: 'Status string to match in weave.md (default: "initialized").'
+          oneOf: [
+            { type: 'string' },
+            { type: 'null' }
+          ],
+          description: 'Status prefix to match at "/" segment boundaries in weave.md (e.g. "initialized", "completed"), or null / "*" / "" to match all statuses (default: "initialized").'
         },
         limit: {
-          type: 'number',
+          type: 'integer',
+          minimum: 0,
           description: 'Maximum number of matching agent records to return in a single call.'
         }
       },
@@ -182,7 +189,7 @@ export const COMPACT_TOOL_SIGNATURES = Object.freeze({
   weave_update: '{"dir": string, "status"?: string, "type"?: "agent"|"orchestrator", "progress"?: string, "outputs"?: string|string[], "conversation_id"?: string, "mirror_to"?: string}',
   weave_verify: '{"dir": string, "expected_role"?: string}',
   weave_read: '{"dir"?: string, "dirs"?: string[], "stage_dir"?: string, "expected_outputs"?: string|string[]|null, "expected_status"?: string, "mirror_to"?: string}',
-  weave_discover_agents: '{"directory": string, "filter_status"?: string, "limit"?: number}'
+  weave_discover_agents: '{"directory": string, "filter_status"?: string|null, "limit"?: number}'
 });
 
 /**

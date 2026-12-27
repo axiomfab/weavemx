@@ -179,6 +179,14 @@ export function discoverAgents(directory, filterStatus = 'initialized', limit = 
     }
   }
 
+  let normalizedFilter = null;
+  if (typeof filterStatus === 'string') {
+    const trimmed = filterStatus.trim();
+    if (trimmed !== '' && trimmed !== '*') {
+      normalizedFilter = trimmed.replace(/\/+$/, '');
+    }
+  }
+
   const items = scanForAgents(resolvedDir);
   const matching = [];
 
@@ -187,7 +195,11 @@ export function discoverAgents(directory, filterStatus = 'initialized', limit = 
     const { frontmatter } = parseFrontmatter(chunk);
     const status = typeof frontmatter.status === 'string' ? frontmatter.status : '';
 
-    if (filterStatus !== null && filterStatus !== undefined && status !== filterStatus) {
+    if (
+      normalizedFilter !== null &&
+      status !== normalizedFilter &&
+      !status.startsWith(`${normalizedFilter}/`)
+    ) {
       continue;
     }
 

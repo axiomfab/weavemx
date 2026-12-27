@@ -610,5 +610,22 @@ test('Harness Trigger Rules, Cursor Rule Paths & Single-Level Subagent Nesting (
   assert.doesNotMatch(cursorOrchRule.content, /Root Orchestrator \*\*never\*\* runs `provisioner` or stage workers directly/);
 });
 
+test('Static DFG Verifier & Agent Authoring Strict Input Resolution (#67)', () => {
+  for (const harnessId of ['agy', 'claude-code', 'codex', 'cursor']) {
+    const [config] = loadHarnessConfigs(HARNESSES_DIR, harnessId);
+    const files = renderHarnessFiles(config, { templatesDir: TEMPLATES_DIR, eol: '\n' });
+    const agentAuth = files.find((f) => f.relativePath.endsWith('/references/authoring_agent.md'));
+    const verifyAuth = files.find((f) => f.relativePath.endsWith('/references/authoring_verification.md'));
+
+    assert.match(agentAuth.content, /- draft\.md: \$\{RUN_DIR\}\/01_draft\.md/);
+    assert.doesNotMatch(agentAuth.content, /- draft\.md: 01_draft\.md/);
+
+    assert.match(verifyAuth.content, /lacking `\$\{RUN_DIR\}\/` or `\$\{PROJECT_DIR\}\/`/);
+    assert.match(verifyAuth.content, /\$\{PROJECT_DIR\}\/prompts\/personas\/<host_id>\.md/);
+    assert.doesNotMatch(verifyAuth.content, /Paths starting with `\.\/` or `\.\.\/` resolve \*\*exclusively\*\* against `agentDir`/);
+  }
+});
+
+
 
 

@@ -7,17 +7,17 @@ Run this static analysis **purely on the authored pipeline files** (`orchestrato
 ## 🔍 1. Core Concepts: File Inputs vs. Runtime Parameters
 
 Always distinguish between physical **File Inputs** and scalar **Runtime Parameters**:
-* **File Inputs (`* **Inputs**:` in `## Agents`)**: Physical files on disk (e.g. `01_setup.md`, `../writer/draft.md`, `../act_*/segment_*/writer/draft.md`, `prompts/personas/<host_id>.md`) recorded in `weave.md` `inputs`, resolved by `weave_verify`, and read via `view_file`.
+* **File Inputs (`* **Inputs**:` in `## Agents`)**: Physical files on disk (e.g. `${RUN_DIR}/01_setup.md`, `draft.md: ${RUN_DIR}/01_draft.md`, `../writer/draft.md`, `../act_*/segment_*/writer/draft.md`, `${PROJECT_DIR}/prompts/personas/<host_id>.md`) recorded in `weave.md` `inputs`, resolved by `weave_verify`, and read via `view_file`.
 * **Runtime Parameters (`## Execution` / `invoke_subagent`)**: Scalar values (e.g. `topic`, `target_duration`, `show_title`, `host_wpm`, `segment_id`) passed in the `Runtime Parameters:` block of the dispatch prompt. Do **not** flag scalar parameters as missing file inputs.
 
 ---
 
 ## 🧭 2. Unified Symbolic Execution Model (The Available File Set $\mathcal{F}$)
 
-Trace the **Pipeline Data-Flow Graph (DFG)** from start to finish by maintaining the set of available files $\mathcal{F}$ across three lookup scopes:
-1. **Agent Directory (`agentDir`)**: `<stage_slug>/agents/<agent_id>/` (or `agents/<agent_id>/` in stageless pipelines). Paths starting with `./` or `../` resolve **exclusively** against `agentDir`.
-2. **Run Directory (`runDir`)**: Active run directory (`runs/<context_slug>/` or legacy `output/<context_slug>/`) containing stage-promoted outputs (e.g. `01_setup.md`, `02_concept.md`).
-3. **Workspace Directory (`workspaceDir`)**: Root repository directory outside the run directory (e.g. `prompts/personas/*.md`).
+Trace the **Pipeline Data-Flow Graph (DFG)** from start to finish by maintaining the set of available files $\mathcal{F}$ across three strict lookup scopes (matching `resolveInputEntry` — there is **zero** implicit fallback from `agentDir` to `runDir` or `workspaceDir`):
+1. **Agent Directory (`agentDir`, unprefixed or `${AGENT_DIR}/`)**: `<stage_slug>/agents/<agent_id>/` (or `agents/<agent_id>/` in stageless pipelines). **Every** input path lacking `${RUN_DIR}/` or `${PROJECT_DIR}/` (including bare filenames, `./...`, and `../...` sibling paths) resolves **exclusively** against `agentDir`.
+2. **Run Directory (`runDir`, mandatory `${RUN_DIR}/` prefix)**: Active run directory (`runs/<context_slug>/` or legacy `output/<context_slug>/`) containing stage-promoted outputs (e.g. `${RUN_DIR}/01_setup.md`, `concept.md: ${RUN_DIR}/02_concept.md`). Flag (`- [ ] ⚠️`) any run-directory input missing `${RUN_DIR}/`.
+3. **Workspace Directory (`workspaceDir`, mandatory `${PROJECT_DIR}/` prefix)**: Root repository directory outside the run directory (e.g. `${PROJECT_DIR}/prompts/personas/*.md`). Flag (`- [ ] ⚠️`) any workspace-level input missing `${PROJECT_DIR}/`.
 
 ### Four Mandatory Checks Per Stage
 For each Stage (and each sequential step or parallel wave $t$ in `## Execution`):
@@ -44,7 +44,7 @@ For each Stage (and each sequential step or parallel wave $t$ in `## Execution`)
        - **Inputs**: Agent `Reads [...]` $\leftrightarrow$ Orchestrator `Inputs [...]` (in `## Agents`)
        - **Parameters**: Agent `(Params: ...)` $\leftrightarrow$ Orchestrator `(Params: ...)` (in `## Execution`)
        - **Outputs**: Agent `Writes [...]` $\leftrightarrow$ Orchestrator `Outputs [...]` (local port in `## Agents`)
-     - **Zero Tolerance on Contract Mismatches**: If `Agent` requires scalar parameters that `Orchestrator` does not explicitly declare on a `Parameters:` line under `## Execution`, or if `Agent` writes outputs not declared under `* **Outputs**:` in `## Agents`:
+     - **Zero Tolerance on Contract Mismatches**: If `Agent` requires scalar parameters that `Orchestrator` does not explicitly declare on a `Parameters:` line under `## Execution`, if `Orchestrator` references a run-level or workspace-level input without an explicit `${RUN_DIR}/` or `${PROJECT_DIR}/` prefix, or if `Agent` writes outputs not declared under `* **Outputs**:` in `## Agents`:
        - **You are strictly forbidden from outputting `- [x]`**.
        - You **MUST** flag it with `- [ ] ⚠️` and output an explicit `Discrepancy:` line detailing the mismatch.
      - If both Agent and Orchestrator have `(Params: none)` (or `Outputs [none]`), it is a verified match (`- [x]`).

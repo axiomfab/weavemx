@@ -1,27 +1,23 @@
 # Authoring Guide: WeaveMX Orchestrators
 
 Authoring a WeaveMX orchestrator produces:
-1. `orchestrator_trigger.md` (workspace trigger rule for `{{AUTHORING_TRIGGER_RULES_DIR}}/`)
+{{AUTHORING_TRIGGER_ARTIFACT_LINE}}
 2. `orchestrator.md` (master orchestrator guide)
 3. `orchestrator/<stage_slug>.md` *(optional — used only in multi-stage pipelines)*
 
 ---
 
-## 🎯 1. Workspace Trigger Rule (`orchestrator_trigger.md`)
+{{AUTHORING_TRIGGER_SECTION_HEADING}}
 
 {{AUTHORING_ORCH_TRIGGER_MOVE_SECTION}}
 
-### Trigger Rule Template (`orchestrator_trigger.md`)
+{{AUTHORING_TRIGGER_TEMPLATE_HEADING}}
 ```markdown
----
-trigger: always_on
----
-
-# <Pipeline Name> Protocol
+{{AUTHORING_TRIGGER_TEMPLATE_FRONTMATTER}}# <Pipeline Name> Protocol
 
 ## 1. Pipeline Execution
 **Trigger:** Any request to run or generate with the pipeline containing "<trigger_phrase_1>" or "<trigger_phrase_2>".
-**Action:** Before invoking any subagents or running commands, read `orchestrator.md` (in multi-stage pipelines, do **NOT** preload modular guides under `orchestrator/*.md` into the root orchestrator—delegate each stage to `stage_orchestrator` so only that stage's sub-orchestrator reads its assigned guide).
+**Action:** Before invoking any subagents or running commands, read `orchestrator.md` (in multi-stage pipelines, do **NOT** preload modular guides under `orchestrator/*.md` into the root orchestrator—{{AUTHORING_TRIGGER_STAGE_DELEGATION_NOTE}}).
 
 ## 2. Outcome Feedback & Pipeline Revision
 **Trigger:** Any request providing feedback, critique, or reporting mistakes on the outcome of a pipeline run in `runs/<context_slug>/`.

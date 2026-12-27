@@ -13,7 +13,7 @@ Store all agent definitions **flat** at `{{WORKER_AGENTS_DIR}}/<agent_name>.md` 
 * **`tools:` Constraint**: {{AUTHORING_AGENT_TOOLS_CONSTRAINT}}
 * **Mandatory Prompt Binding Statement**: Place this exact line near the top of the prompt body (right after the agent title and 1-sentence role summary):
   ```markdown
-  Operate as a WeaveMX agent. You MUST use the `weave-agent` {{PROTOCOL_NOUN}} to manage your status and lifecycle at every step.
+  {{AUTHORING_AGENT_BINDING_STATEMENT}}
   ```
 * **Zero Tool Boilerplate**: {{AUTHORING_AGENT_ZERO_BOILERPLATE}}
 
@@ -46,7 +46,7 @@ Store all agent definitions **flat** at `{{WORKER_AGENTS_DIR}}/<agent_name>.md` 
 
 You write age-calibrated articles within your dedicated working directory.
 
-Operate as a WeaveMX agent. You MUST use the `weave-agent` {{PROTOCOL_NOUN}} to manage your status and lifecycle at every step.
+{{AUTHORING_AGENT_BINDING_STATEMENT}}
 
 # Role Specifics
 * **Output Target**: Save your completed prose to `draft.md`.
@@ -73,7 +73,7 @@ Tasks are executed sequentially:
 
 You extract the illustration prompt from `draft.md` (bound via `draft.md: ${RUN_DIR}/01_draft.md` and read from `weave_verify` `Resolved paths`) and save the generated visual asset to `illustration.png` in your working directory.
 
-Operate as a WeaveMX agent. You MUST use the `weave-agent` {{PROTOCOL_NOUN}} to manage your status and lifecycle at every step.
+{{AUTHORING_AGENT_BINDING_STATEMENT}}
 
 # Role Specifics
 * **Output Target**: Save your visual asset to `illustration.png` (outputs: `["illustration.png"]`).

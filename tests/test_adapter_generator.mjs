@@ -568,4 +568,47 @@ test('OpenAI Codex Adapter Alignment (#65) - emits .agents/skills, TOML agents, 
   assert.match(orchSkill.content, /`send_input`/);
 });
 
+test('Harness Trigger Rules, Cursor Rule Paths & Single-Level Subagent Nesting (#66)', () => {
+  const [claudeConfig] = loadHarnessConfigs(HARNESSES_DIR, 'claude-code');
+  const [codexConfig] = loadHarnessConfigs(HARNESSES_DIR, 'codex');
+  const [cursorConfig] = loadHarnessConfigs(HARNESSES_DIR, 'cursor');
+
+  assert.equal(claudeConfig.supportsNestedSubagents, false);
+  assert.equal(cursorConfig.supportsNestedSubagents, false);
+
+  const claudeFiles = renderHarnessFiles(claudeConfig, { templatesDir: TEMPLATES_DIR, eol: '\n' });
+  const codexFiles = renderHarnessFiles(codexConfig, { templatesDir: TEMPLATES_DIR, eol: '\n' });
+  const cursorFiles = renderHarnessFiles(cursorConfig, { templatesDir: TEMPLATES_DIR, eol: '\n' });
+
+  // 1. Trigger placement & frontmatter per harness
+  const claudeOrchAuth = claudeFiles.find((f) => f.relativePath.endsWith('/references/authoring_orchestrator.md'));
+  assert.match(claudeOrchAuth.content, /\.claude\/rules\/orchestrator_trigger\.md/);
+  assert.doesNotMatch(claudeOrchAuth.content, /\.claude\/skills\/orchestrator_trigger\.md/);
+  assert.doesNotMatch(claudeOrchAuth.content, /trigger:\s*always_on/);
+
+  const codexOrchAuth = codexFiles.find((f) => f.relativePath.endsWith('/references/authoring_orchestrator.md'));
+  assert.match(codexOrchAuth.content, /`AGENTS\.md`/);
+  assert.doesNotMatch(codexOrchAuth.content, /\.agents\/skills\/orchestrator_trigger\.md/);
+  assert.doesNotMatch(codexOrchAuth.content, /trigger:\s*always_on/);
+
+  const cursorOrchAuth = cursorFiles.find((f) => f.relativePath.endsWith('/references/authoring_orchestrator.md'));
+  assert.match(cursorOrchAuth.content, /\.cursor\/rules\/orchestrator_trigger\.mdc/);
+  assert.match(cursorOrchAuth.content, /alwaysApply:\s*true/);
+  assert.doesNotMatch(cursorOrchAuth.content, /trigger:\s*always_on/);
+
+  // 2. Cursor worker agents receive explicit <workspace_root>/.cursor/rules/weave-agent.mdc path
+  const cursorAgentAuth = cursorFiles.find((f) => f.relativePath.endsWith('/references/authoring_agent.md'));
+  assert.match(cursorAgentAuth.content, /<workspace_root>\/\.cursor\/rules\/weave-agent\.mdc/);
+
+  // 3. Single-level subagent hosts execute stage Phase 1 & 2 from Root Orchestrator
+  const claudeOrchSkill = claudeFiles.find((f) => f.relativePath === '.claude/skills/weave-orchestrator/SKILL.md');
+  assert.match(claudeOrchSkill.content, /Single-Level Subagent Host/);
+  assert.doesNotMatch(claudeOrchSkill.content, /Root Orchestrator \*\*never\*\* runs `provisioner` or stage workers directly/);
+
+  const cursorOrchRule = cursorFiles.find((f) => f.relativePath === '.cursor/rules/weave-orchestrator.mdc');
+  assert.match(cursorOrchRule.content, /Single-Level Subagent Host/);
+  assert.doesNotMatch(cursorOrchRule.content, /Root Orchestrator \*\*never\*\* runs `provisioner` or stage workers directly/);
+});
+
+
 

@@ -36,28 +36,13 @@ All directory and mirror arguments (`dir`, `dirs`, `stage_dir`, `directory`, `mi
 
 ---
 
-## 3. Multi-Stage Execution: Per-Stage Delegation to `stage_orchestrator`
-
-In multi-stage pipelines (`orchestrator.md` + `orchestrator/<stage_file>.md`), the Root Orchestrator **never** runs `provisioner` or stage workers directly. Instead, for each stage `S1..SN`:
-1. **Dispatch `stage_orchestrator`**: {{ORCH_DISPATCH_STAGE_HEAD}}:
-   ```markdown
-   Mode: stage
-   Stage Guide: <absolute_path_to_stage_md>
-   Stage Directory: <workspace_root>/runs/<context_slug>/<stage_slug>
-   Context Slug: <context_slug>
-
-   Runtime Parameters:
-   - <param_name>: <param_value>
-   ```
-2. **Await 1-Line Stage Ack & Batch Verify**: Wait reactively for `STAGE_COMPLETED: <stage_slug> | ...` (if `STAGE_BLOCKED`, immediately transition master `weave.md` to `<stage_slug>/blocked` and halt). Confirm stage deliverables in a single `weave_read` call (`{"stage_dir": "<workspace_root>/runs/<context_slug>/<stage_slug>", "expected_status": "completed"}`).
-3. {{ORCH_KEEP_STAGE_IDLE}}
-4. **Handle Gate & Advance**: Run Section 5's User Review Gate (if declared on the stage) and Stage Advance.
+{{ORCH_SECTION_3_BLOCK}}
 
 ---
 
 ## 4. Stageless Execution & Intra-Stage Reference (Phases 1 & 2)
 
-Used directly by the Root Orchestrator **only** in single-file stageless pipelines (no `orchestrator/*.md` stage guides), and executed internally by `stage_orchestrator` inside staged runs:
+{{ORCH_SECTION_4_INTRO}}
 1. **Phase 1 — Stage Agent Instantiation (`provisioner`)**: {{ORCH_DISPATCH_PROVISIONER_HEAD}}:
    ```markdown
    Target Manifest / Stage Guide: <absolute_path_to_manifest_or_stage_md>

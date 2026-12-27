@@ -21,7 +21,8 @@ export const ALLOWED_TOP_KEYS = Object.freeze(
     'mcp',
     'revision',
     'agentFrontmatter',
-    'uiTrackerLink'
+    'uiTrackerLink',
+    'supportsNestedSubagents'
   ])
 );
 
@@ -343,6 +344,9 @@ export function validateHarnessConfig(config) {
 
   if (config.uiTrackerLink !== undefined && config.uiTrackerLink !== null) {
     assertNonEmptyString(config.uiTrackerLink, 'uiTrackerLink');
+  }
+  if (config.supportsNestedSubagents !== undefined && typeof config.supportsNestedSubagents !== 'boolean') {
+    throw new TypeError("CRITICAL: 'supportsNestedSubagents' must be a boolean.");
   }
 
   return config;
@@ -786,11 +790,23 @@ export function buildTemplateContext(config) {
         '---'
       ].join('\n');
 
+  const supportsNested = config.supportsNestedSubagents !== false;
+  const normProtocolsDir = targets.protocolsDir.replace(/\\/g, '/');
+  const weaveAgentRulePath = targets.protocolFormat === 'mdc'
+    ? `${normProtocolsDir}/weave-agent.mdc`
+    : `${normProtocolsDir}/weave-agent.md`;
+
   const authoringAgentToolsConstraint = isAgy
     ? 'Always include `view_file` (required to load the `weave-agent` skill and read declared `inputs`), plus only the additional built-in tools required by the role (omit `run_command` unless shell execution is needed). **NEVER** list `call_mcp_tool` or `weave__*` in `tools:` (`inheritMcp: true` grants MCP access automatically).'
-    : tools.shell === tools.read
-      ? `Always include \`${tools.read}\` (required to load the \`weave-agent\` ${protocolNoun} and read declared \`inputs\`), plus only the additional built-in tools required by the role (such as \`${tools.write}\` when file edits are needed)${mcp.style === 'wrapper' ? '' : `, along with \`${mcpToolRef('weave_verify')}\` and \`${mcpToolRef('weave_update')}\``}.`
-      : `Always include \`${tools.read}\` (required to load the \`weave-agent\` ${protocolNoun} and read declared \`inputs\`), plus only the additional built-in tools required by the role (omit \`${tools.shell}\` unless shell execution is needed)${mcp.style === 'wrapper' ? '' : `, along with \`${mcpToolRef('weave_verify')}\` and \`${mcpToolRef('weave_update')}\``}.`;
+    : targets.protocolFormat !== 'skill'
+      ? `Always include \`${tools.read}\` (required to read \`<workspace_root>/${weaveAgentRulePath}\` and declared \`inputs\`), plus only the additional built-in tools required by the role (omit \`${tools.shell}\` unless shell execution is needed)${mcp.style === 'wrapper' ? '' : `, along with \`${mcpToolRef('weave_verify')}\` and \`${mcpToolRef('weave_update')}\``}.`
+      : tools.shell === tools.read
+        ? `Always include \`${tools.read}\` (required to load the \`weave-agent\` ${protocolNoun} and read declared \`inputs\`), plus only the additional built-in tools required by the role (such as \`${tools.write}\` when file edits are needed)${mcp.style === 'wrapper' ? '' : `, along with \`${mcpToolRef('weave_verify')}\` and \`${mcpToolRef('weave_update')}\``}.`
+        : `Always include \`${tools.read}\` (required to load the \`weave-agent\` ${protocolNoun} and read declared \`inputs\`), plus only the additional built-in tools required by the role (omit \`${tools.shell}\` unless shell execution is needed)${mcp.style === 'wrapper' ? '' : `, along with \`${mcpToolRef('weave_verify')}\` and \`${mcpToolRef('weave_update')}\``}.`;
+
+  const authoringAgentBindingStatement = targets.protocolFormat === 'skill'
+    ? `Operate as a WeaveMX agent. You MUST use the \`weave-agent\` ${protocolNoun} to manage your status and lifecycle at every step.`
+    : `Operate as a WeaveMX agent. You MUST read and follow \`<workspace_root>/${weaveAgentRulePath}\` (the \`weave-agent\` ${protocolNoun}) to manage your status and lifecycle at every step.`;
 
   const authoringAgentZeroBoilerplate = isAgy
     ? 'Never write `call_mcp_tool` instructions or JSON schemas in agent definitions; `weave-agent` handles all status tool calls automatically.'
@@ -855,7 +871,37 @@ export function buildTemplateContext(config) {
         '---'
       ].join('\n');
 
-  const authoringTriggerRulesDir = isAgy ? '.agent/rules' : targets.protocolsDir.replace(/\\/g, '/');
+  const isMdcTrigger = targets.protocolFormat === 'mdc';
+  const isClaudeCode = config.id === 'claude-code';
+  const isCodexStyleSkillTrigger = !isAgy && !isClaudeCode && targets.protocolFormat === 'skill';
+  const authoringTriggerRulesDir = isAgy
+    ? '.agent/rules'
+    : isClaudeCode
+      ? '.claude/rules'
+      : isCodexStyleSkillTrigger
+        ? '.'
+        : normProtocolsDir;
+  const triggerFileName = isMdcTrigger
+    ? 'orchestrator_trigger.mdc'
+    : isCodexStyleSkillTrigger
+      ? 'AGENTS.md'
+      : 'orchestrator_trigger.md';
+  const authoringTriggerArtifactLine = isAgy
+    ? '1. `orchestrator_trigger.md` (workspace trigger rule for `.agent/rules/`)'
+    : isCodexStyleSkillTrigger
+      ? '1. `AGENTS.md` (always-on workspace trigger instructions at repository root)'
+      : `1. \`${triggerFileName}\` (workspace trigger rule for \`${authoringTriggerRulesDir}/\`)`;
+  const authoringTriggerSectionHeading = `## 🎯 1. Workspace Trigger Rule (\`${triggerFileName}\`)`;
+  const authoringTriggerTemplateHeading = `### Trigger Rule Template (\`${triggerFileName}\`)`;
+  const authoringTriggerTemplateFrontmatter = isAgy || (!isMdcTrigger && targets.protocolFormat === 'rule')
+    ? '---\ntrigger: always_on\n---\n\n'
+    : isMdcTrigger
+      ? '---\ndescription: "Always-on workspace trigger rule for routing pipeline execution and revision requests"\nalwaysApply: true\n---\n\n'
+      : '';
+  const authoringTriggerStageDelegationNote = supportsNested
+    ? 'delegate each stage to `stage_orchestrator` so only that stage\'s sub-orchestrator reads its assigned guide'
+    : 'execute stages sequentially from the Root Orchestrator, reading only the active stage\'s `orchestrator/<stage_slug>.md` guide when entering that stage';
+
   const authoringOrchTriggerMoveSection = isAgy
     ? [
         'Because Antigravity blocks writing directly to `.agent/rules/`, write `orchestrator_trigger.md` to the workspace root and include this `[!CAUTION]` alert in your final chat response:',
@@ -873,19 +919,56 @@ export function buildTemplateContext(config) {
         '> ```',
         '```'
       ].join('\n')
-    : [
-        `Write \`orchestrator_trigger.md\` to the workspace root (or install it into \`${authoringTriggerRulesDir}/\`) so workspace trigger routing activates automatically:`,
+    : isCodexStyleSkillTrigger
+      ? 'Write or append the trigger section below into `AGENTS.md` at the workspace root so OpenAI Codex loads the pipeline routing rules automatically on every session:'
+      : [
+          `Install \`${triggerFileName}\` into \`${authoringTriggerRulesDir}/${triggerFileName}\` so ${config.displayName} activates workspace trigger routing automatically:`,
+          '',
+          '```bash',
+          `mkdir -p ${authoringTriggerRulesDir} && cp -f ${triggerFileName} ${authoringTriggerRulesDir}/${triggerFileName}`,
+          '```'
+        ].join('\n');
+
+  const orchSection3Block = supportsNested
+    ? [
+        '## 3. Multi-Stage Execution: Per-Stage Delegation to `stage_orchestrator`',
         '',
-        '```bash',
-        `mkdir -p ${authoringTriggerRulesDir} && cp orchestrator_trigger.md ${authoringTriggerRulesDir}/orchestrator_trigger.md`,
-        '```'
+        'In multi-stage pipelines (`orchestrator.md` + `orchestrator/<stage_file>.md`), the Root Orchestrator **never** runs `provisioner` or stage workers directly. Instead, for each stage `S1..SN`:',
+        `1. **Dispatch \`stage_orchestrator\`**: ${orchDispatchStageHead}:`,
+        '   ```markdown',
+        '   Mode: stage',
+        '   Stage Guide: <absolute_path_to_stage_md>',
+        '   Stage Directory: <workspace_root>/runs/<context_slug>/<stage_slug>',
+        '   Context Slug: <context_slug>',
+        '',
+        '   Runtime Parameters:',
+        '   - <param_name>: <param_value>',
+        '   ```',
+        '2. **Await 1-Line Stage Ack & Batch Verify**: Wait reactively for `STAGE_COMPLETED: <stage_slug> | ...` (if `STAGE_BLOCKED`, immediately transition master `weave.md` to `<stage_slug>/blocked` and halt). Confirm stage deliverables in a single `weave_read` call (`{"stage_dir": "<workspace_root>/runs/<context_slug>/<stage_slug>", "expected_status": "completed"}`).',
+        `3. ${orchKeepStageIdle}`,
+        '4. **Handle Gate & Advance**: Run Section 5\'s User Review Gate (if declared on the stage) and Stage Advance.'
+      ].join('\n')
+    : [
+        '## 3. Multi-Stage Execution: Sequential Per-Stage Execution (Single-Level Subagent Host)',
+        '',
+        `Because ${config.displayName} custom subagents cannot spawn nested child subagents, the Root Orchestrator executes each stage \`S1..SN\` directly (reading **only** the active stage's \`orchestrator/<stage_file>.md\` guide upon entering that stage rather than preloading all stage guides up front):`,
+        '1. **Load Active Stage Guide Only**: Read `orchestrator/<stage_file>.md` for the current stage `<stage_slug>`.',
+        `2. **Run Phase 1 (\`provisioner\`) & Phase 2 (Workers) Directly**: Execute Section 4's Phase 1 (\`provisioner\` targeting \`<workspace_root>/runs/<context_slug>/<stage_slug>\`) and Phase 2 (worker dispatch via \`${tools.subagent}\`) directly from the Root Orchestrator.`,
+        '3. **Batch Verify Stage Completion**: Confirm stage deliverables in a single `weave_read` call (`{"stage_dir": "<workspace_root>/runs/<context_slug>/<stage_slug>", "expected_status": "completed"}`).',
+        '4. **Handle Gate & Advance**: Run Section 5\'s User Review Gate (if declared on the stage) and Stage Advance.'
       ].join('\n');
+
+  const orchSection4Intro = supportsNested
+    ? 'Used directly by the Root Orchestrator **only** in single-file stageless pipelines (no `orchestrator/*.md` stage guides), and executed internally by `stage_orchestrator` inside staged runs:'
+    : `Used directly by the Root Orchestrator in single-file stageless pipelines and for per-stage Phase 1 & Phase 2 execution in ${config.displayName} (where custom subagents cannot spawn nested child subagents):`;
 
   const authoringOrchIdleResumeNote = isAgy
     ? '(kept idle upon completion—never `kill`ed—so child worker conversations remain alive for surgical `send_message` edits)'
-    : revision.mode === 'resume'
-      ? `(kept idle upon completion so child worker sessions remain alive for surgical ${resumeActionVerb} edits)`
-      : '(preserving completed stage directories on disk so child worker sandboxes remain intact for surgical stateless revisions)';
+    : !supportsNested
+      ? `(executed stage-by-stage from the Root Orchestrator because ${config.displayName} custom subagents cannot spawn nested subagents)`
+      : revision.mode === 'resume'
+        ? `(kept idle upon completion so child worker sessions remain alive for surgical ${resumeActionVerb} edits)`
+        : '(preserving completed stage directories on disk so child worker sandboxes remain intact for surgical stateless revisions)';
 
   const authoringOrchZeroCopyGate = isAgy
     ? '**Zero-Copy User Review Gates**: **Never** instruct the orchestrator to call `read_file` + `write_file` to copy or rewrite full stage deliverables through LLM context (into `<appDataDir>/brain/...` or chat) at review gates. Declare only the promoted deliverable name (e.g. `Present <NN>_<stage_output>.md for approval via WeaveMX and a direct ${RUN_DIR} link`); at runtime, the orchestrator surfaces `[WeaveMX](sidecar://weavemx/panel/)`, `[weave.md](file://<workspace_root>/runs/<context_slug>/weave.md)`, and a clickable `${RUN_DIR}/<NN>_<stage_output>.md` link (or uses zero-token Node.js `mirror_to` if an external mirror path is explicitly required).'
@@ -950,10 +1033,16 @@ export function buildTemplateContext(config) {
     AUTHORING_HARNESS_LABEL: authoringHarnessLabel,
     AUTHORING_AGENT_FRONTMATTER_BLOCK: authoringAgentFrontmatterBlock,
     AUTHORING_AGENT_TOOLS_CONSTRAINT: authoringAgentToolsConstraint,
+    AUTHORING_AGENT_BINDING_STATEMENT: authoringAgentBindingStatement,
     AUTHORING_AGENT_ZERO_BOILERPLATE: authoringAgentZeroBoilerplate,
     AUTHORING_AGENT_EXAMPLE_A_FRONTMATTER: authoringAgentExampleAFrontmatter,
     AUTHORING_AGENT_EXAMPLE_B_FRONTMATTER: authoringAgentExampleBFrontmatter,
     AUTHORING_TRIGGER_RULES_DIR: authoringTriggerRulesDir,
+    AUTHORING_TRIGGER_ARTIFACT_LINE: authoringTriggerArtifactLine,
+    AUTHORING_TRIGGER_SECTION_HEADING: authoringTriggerSectionHeading,
+    AUTHORING_TRIGGER_TEMPLATE_HEADING: authoringTriggerTemplateHeading,
+    AUTHORING_TRIGGER_TEMPLATE_FRONTMATTER: authoringTriggerTemplateFrontmatter,
+    AUTHORING_TRIGGER_STAGE_DELEGATION_NOTE: authoringTriggerStageDelegationNote,
     AUTHORING_ORCH_TRIGGER_MOVE_SECTION: authoringOrchTriggerMoveSection,
     AUTHORING_ORCH_IDLE_RESUME_NOTE: authoringOrchIdleResumeNote,
     AUTHORING_ORCH_ZEROCOPY_GATE: authoringOrchZeroCopyGate,
@@ -965,6 +1054,8 @@ export function buildTemplateContext(config) {
     PROVISIONER_INVOKE_CALL: provisionerInvokeCall,
     ORCH_DISPATCH_PROVISIONER_HEAD: orchDispatchProvisionerHead,
     ORCH_DISPATCH_STAGE_HEAD: orchDispatchStageHead,
+    ORCH_SECTION_3_BLOCK: orchSection3Block,
+    ORCH_SECTION_4_INTRO: orchSection4Intro,
     STAGE_ORCH_PROTOCOL_A_DISPATCH: stageOrchProtocolADispatch,
     STAGE_ORCH_PROTOCOL_A_POST: stageOrchProtocolAPost,
     STAGE_ORCH_PROTOCOL_B_CALL: stageOrchProtocolBCall,

@@ -37,6 +37,17 @@ function main() {
     return;
   }
 
+  if (positionals.length > 1) {
+    throw new Error(
+      `CRITICAL: Unexpected extra positional arguments: ${positionals.slice(1).join(' ')}. Quote target paths containing spaces.`
+    );
+  }
+  if (values.target && positionals.length > 0) {
+    throw new Error(
+      'CRITICAL: Specify target directory either via --target <dir> or a single positional <target-dir>, not both.'
+    );
+  }
+
   const targetDir = values.target || positionals[0];
   if (!targetDir) {
     throw new Error(

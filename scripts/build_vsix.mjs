@@ -1,7 +1,9 @@
+#!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -476,17 +478,55 @@ export function buildVsixPackage(options = {}) {
   };
 }
 
-const isCliMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
-if (isCliMain) {
-  let outArg = null;
-  for (let i = 2; i < process.argv.length; i++) {
-    if (process.argv[i] === '--out' && process.argv[i + 1]) {
-      outArg = process.argv[i + 1];
-      i++;
-    }
+function isDirectCliExecution(argv1 = process.argv[1]) {
+  if (!argv1 || typeof argv1 !== 'string') return false;
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(__filename);
+  } catch {
+    return path.resolve(argv1) === __filename;
   }
-  const result = buildVsixPackage(outArg ? { outputPath: outArg } : {});
-  console.log(
-    `Packaged weavemx-viewer v${result.version} (${result.entryPaths.length} files, ${result.bytes} bytes) -> ${result.outputPath}`
-  );
+}
+
+/**
+ * Parses CLI flags for `build_vsix.mjs` strictly (`--out <file>`, `--help`).
+ * @param {string[]} [args=process.argv.slice(2)]
+ * @returns {{ help: boolean, outputPath: string | null }}
+ */
+export function parseBuildVsixCliArgs(args = process.argv.slice(2)) {
+  const { values } = parseArgs({
+    args,
+    options: {
+      out: { type: 'string', short: 'o' },
+      help: { type: 'boolean', short: 'h', default: false }
+    },
+    allowPositionals: false,
+    strict: true
+  });
+  if (values.help) {
+    return { help: true, outputPath: null };
+  }
+  if (values.out !== undefined) {
+    if (typeof values.out !== 'string' || !values.out.trim()) {
+      throw new Error('CRITICAL: --out requires a non-empty output file path.');
+    }
+    return { help: false, outputPath: values.out.trim() };
+  }
+  return { help: false, outputPath: null };
+}
+
+if (isDirectCliExecution()) {
+  try {
+    const parsed = parseBuildVsixCliArgs();
+    if (parsed.help) {
+      console.log('Usage: node scripts/build_vsix.mjs [--out <path/to/weavemx-viewer.vsix>] [--help]');
+    } else {
+      const result = buildVsixPackage(parsed.outputPath ? { outputPath: parsed.outputPath } : {});
+      console.log(
+        `Packaged weavemx-viewer v${result.version} (${result.entryPaths.length} files, ${result.bytes} bytes) -> ${result.outputPath}`
+      );
+    }
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  }
 }

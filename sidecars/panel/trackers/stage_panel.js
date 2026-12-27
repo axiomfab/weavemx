@@ -1,7 +1,7 @@
 // Stage Panel Frontend Module
 (function() {
   function escapeHtml(str) {
-    if (!str) return '';
+    if (str === null || str === undefined || str === '') return '';
     return String(str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
@@ -16,6 +16,7 @@
     const isAwaitingReview = Boolean(stageInfo.isAwaitingReview || stageInfo.status === 'awaiting_review');
     const isInProgress = stageInfo.status === 'in_progress';
     const isBlocked = stageInfo.status === 'blocked';
+    const hasOutputFile = typeof stageInfo.outputFile === 'string' && stageInfo.outputFile.trim() !== '';
 
     let badgeClass = 'weave-badge weave-badge-neutral bg-slate-800 text-slate-400 border border-slate-700';
     if (isCompleted) {
@@ -41,14 +42,14 @@
         <div class="weave-stage-panel p-4 rounded-xl bg-slate-900/60 border border-slate-800 space-y-3">
           <div class="flex items-center justify-between">
             <span class="px-2 py-0.5 rounded text-xs font-mono font-bold ${badgeClass}">${escapeHtml(stageInfo.tag)}</span>
-            <span class="text-xs font-mono text-slate-400">${escapeHtml(stageInfo.outputFile)}</span>
+            ${hasOutputFile ? `<span class="text-xs font-mono text-slate-400">${escapeHtml(stageInfo.outputFile)}</span>` : ''}
           </div>
           <div>
             <h3 class="text-sm font-bold text-white">${escapeHtml(stageInfo.title)}</h3>
-            <p class="text-xs text-slate-400 mt-1 leading-relaxed">${escapeHtml(stageInfo.desc)}</p>
+            ${stageInfo.desc ? `<p class="text-xs text-slate-400 mt-1 leading-relaxed">${escapeHtml(stageInfo.desc)}</p>` : ''}
           </div>
           <div class="weave-card-toolbar pt-3 border-t border-slate-800 flex items-center justify-between text-xs font-mono text-slate-500">
-            <span>Primary Output: <strong class="text-slate-300">${escapeHtml(stageInfo.outputFile)}</strong></span>
+            ${hasOutputFile ? `<span>Primary Output: <strong class="text-slate-300">${escapeHtml(stageInfo.outputFile)}</strong></span>` : '<span></span>'}
             <span>State: <strong class="${stateColorClass}">${escapeHtml(stageInfo.status)}</strong></span>
           </div>
         </div>

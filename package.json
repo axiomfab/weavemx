@@ -4,10 +4,13 @@
   "description": "WeaveMX (Multi-agent eXecution): Observable Multi-Agent Plugin & MCP Server for Antigravity",
   "type": "module",
   "main": "src/mcp_server.mjs",
+  "engines": {
+    "node": ">=18.19.0"
+  },
   "scripts": {
     "build:adapters": "node scripts/build-adapters.mjs",
     "install:cursor": "node scripts/install-cursor.mjs",
-    "test": "node --test tests/*.mjs",
+    "test": "node --test \"tests/*.mjs\"",
     "build:vsix": "node scripts/build_vsix.mjs",
     "start": "node src/mcp_server.mjs"
   },

@@ -626,6 +626,88 @@ test('Static DFG Verifier & Agent Authoring Strict Input Resolution (#67)', () =
   }
 });
 
+test('buildAdapters --check --out-dir, dryRun, dist Cleanup, CLI --help & Schema Sync (Issue #75)', async () => {
+  const { buildTemplateContext } = await import('../src/adapter_builder.mjs');
+  const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-issue75-'));
+
+  try {
+    // 1. checkOnly with explicit outDir fails when files are missing on disk
+    const nonExistentOut = path.join(tmpOut, 'missing-target');
+    assert.throws(
+      () => buildAdapters({ repoRoot: REPO_ROOT, harnessId: 'claude-code', outDir: nonExistentOut, checkOnly: true }),
+      /CRITICAL: Missing expected adapter file/
+    );
+
+    // dryRun previews without writing or requiring outDir on disk
+    const dryRes = buildAdapters({ repoRoot: REPO_ROOT, harnessId: 'claude-code', outDir: nonExistentOut, dryRun: true });
+    assert.equal(dryRes.harnesses[0].files.length, 13);
+    assert.equal(fs.existsSync(nonExistentOut), false);
+
+    // Build to outDir -> checkOnly passes -> mutate one file -> checkOnly detects drift
+    const builtOut = path.join(tmpOut, 'claude-built');
+    buildAdapters({ repoRoot: REPO_ROOT, harnessId: 'claude-code', outDir: builtOut });
+    assert.doesNotThrow(() =>
+      buildAdapters({ repoRoot: REPO_ROOT, harnessId: 'claude-code', outDir: builtOut, checkOnly: true })
+    );
+    const sampleSkill = path.join(builtOut, '.claude', 'skills', 'weave-agent', 'SKILL.md');
+    fs.appendFileSync(sampleSkill, '\n<!-- drift -->\n', 'utf8');
+    assert.throws(
+      () => buildAdapters({ repoRoot: REPO_ROOT, harnessId: 'claude-code', outDir: builtOut, checkOnly: true }),
+      /CRITICAL: Adapter drift detected/
+    );
+
+    // 2. Full default dist/adapters/<id> build cleans stale files
+    const distCursorDir = path.join(REPO_ROOT, 'dist', 'adapters', 'cursor');
+    fs.mkdirSync(distCursorDir, { recursive: true });
+    const staleFile = path.join(distCursorDir, 'stale_obsolete_file.mdc');
+    fs.writeFileSync(staleFile, 'stale', 'utf8');
+    buildAdapters({ repoRoot: REPO_ROOT, harnessId: 'cursor' });
+    assert.equal(fs.existsSync(staleFile), false, 'Default dist build must clean stale files');
+
+    // 3. CLI --help exits 0 and prints usage without building
+    const helpOut = execFileSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'build-adapters.mjs'), '--help'], {
+      encoding: 'utf8'
+    });
+    assert.match(helpOut, /Usage: node scripts\/build-adapters\.mjs/);
+    assert.match(helpOut, /--check/);
+
+    // 4. validateHarnessConfig checks $schema, optional wrapperTool/toolPrefix/handleKey, and direct style ignores toolPrefix
+    const [cursorBase] = loadHarnessConfigs(HARNESSES_DIR, 'cursor');
+    assert.throws(
+      () => validateHarnessConfig({ ...cursorBase, $schema: 123 }),
+      /CRITICAL: '\$schema' must be a non-empty string/
+    );
+    assert.throws(
+      () => validateHarnessConfig({ ...cursorBase, mcp: { ...cursorBase.mcp, wrapperTool: '' } }),
+      /CRITICAL: 'mcp\.wrapperTool' must be a non-empty string/
+    );
+    const [agyBase] = loadHarnessConfigs(HARNESSES_DIR, 'agy');
+    assert.throws(
+      () => validateHarnessConfig({ ...agyBase, mcp: { ...agyBase.mcp, toolPrefix: 42 } }),
+      /CRITICAL: 'mcp\.toolPrefix' must be a string/
+    );
+    assert.throws(
+      () => validateHarnessConfig({ ...cursorBase, revision: { mode: 'stateless', handleKey: '' } }),
+      /CRITICAL: 'revision\.handleKey' must be a non-empty string/
+    );
+
+    const directWithPrefixCtx = buildTemplateContext({
+      ...cursorBase,
+      mcp: { ...cursorBase.mcp, style: 'direct', toolPrefix: 'SHOULD_BE_IGNORED__' }
+    });
+    assert.doesNotMatch(directWithPrefixCtx.AGENT_STAGE_ORCHESTRATOR_FRONTMATTER, /SHOULD_BE_IGNORED__/);
+
+    // 5. schema.json includes conditional allOf rules and minLength constraints
+    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'adapters', 'schema.json'), 'utf8'));
+    assert.equal(Array.isArray(schema.allOf), true);
+    assert.equal(schema.allOf.length, 3);
+    assert.equal(schema.properties.$schema.minLength, 1);
+  } finally {
+    fs.rmSync(tmpOut, { recursive: true, force: true });
+    fs.rmSync(path.join(REPO_ROOT, 'dist'), { recursive: true, force: true });
+  }
+});
+
 
 
 

@@ -14,7 +14,7 @@ description: >-
 * `weave_update`: `{"dir": string, "status"?: string, "type"?: "agent"|"orchestrator", "progress"?: string, "outputs"?: string|string[], "conversation_id"?: string, "mirror_to"?: string}`
 * `weave_verify`: `{"dir": string, "expected_role"?: string}`
 * `weave_read`: `{"dir"?: string, "dirs"?: string[], "stage_dir"?: string, "expected_outputs"?: string|string[]|null, "expected_status"?: string, "mirror_to"?: string}` *(exactly one of `dir`, `dirs`, `stage_dir`; `mirror_to` is `dir`-only)*
-* `weave_discover_agents`: `{"directory": string, "filter_status"?: string, "limit"?: number}`
+* `weave_discover_agents`: `{"directory": string, "filter_status"?: string|null, "limit"?: number}`
 
 ## 1. Per-Stage Delegation vs. Direct Discovery
 1. **Multi-Stage Pipelines**: The Root Orchestrator stays thin by delegating each stage (`S1..SN`) via `invoke_subagent` to `TypeName: "stage_orchestrator"` (or `"weavemx:stage_orchestrator"`), `Model: "inherit"`, `Role: "stage_orchestrator_<stage_slug>"` (`Mode: stage`, passing `Stage Guide`, `Stage Directory`, `Context Slug`, and `Runtime Parameters`). Keep every completed `stage_orchestrator` session **idle** (never `kill` via `manage_subagents`, preserving child worker conversations for surgical `send_message` edits).

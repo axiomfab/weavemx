@@ -18,7 +18,7 @@ All directory and mirror arguments (`dir`, `dirs`, `stage_dir`, `directory`, `mi
 * `weave_update`: `{"dir": string, "status"?: string, "type"?: "agent"|"orchestrator", "progress"?: string, "outputs"?: string|string[], "conversation_id"?: string, "mirror_to"?: string}`
 * `weave_verify`: `{"dir": string, "expected_role"?: string}`
 * `weave_read`: `{"dir"?: string, "dirs"?: string[], "stage_dir"?: string, "expected_outputs"?: string|string[]|null, "expected_status"?: string, "mirror_to"?: string}` *(pass exactly one of `dir`, `dirs`, or `stage_dir`; `mirror_to` is `dir`-only)*
-* `weave_discover_agents`: `{"directory": string, "filter_status"?: string, "limit"?: number}`
+* `weave_discover_agents`: `{"directory": string, "filter_status"?: string|null, "limit"?: number}`
 
 ---
 

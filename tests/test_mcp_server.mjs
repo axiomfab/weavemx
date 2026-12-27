@@ -1166,3 +1166,118 @@ test('MCP Security Guards (Issue #58): weave_read restricts mirror_to to orchest
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('MCP Schema & Explicit-Null Dispatch (Issue #72): TOOLS enforces enum/integer/minItems/nullable filter_status and handleMessage handles null arguments and optional null fields', () => {
+  const tmp = createTempDir();
+  try {
+    // 1. Verify TOOLS schema constraints
+    const listRes = captureResponse({ jsonrpc: '2.0', id: 7201, method: 'tools/list', params: {} });
+    const byName = Object.fromEntries(listRes.result.tools.map((t) => [t.name, t.inputSchema]));
+    assert.deepEqual(byName.weave_init.properties.type.enum, ['agent', 'orchestrator']);
+    assert.deepEqual(byName.weave_update.properties.type.enum, ['agent', 'orchestrator']);
+    assert.equal(byName.weave_read.properties.dirs.minItems, 1);
+    assert.equal(byName.weave_discover_agents.properties.limit.type, 'integer');
+    assert.equal(byName.weave_discover_agents.properties.limit.minimum, 0);
+    assert.deepEqual(byName.weave_discover_agents.properties.filter_status.oneOf, [
+      { type: 'string' },
+      { type: 'null' }
+    ]);
+
+    // 2. params.arguments: null and non-object arguments return structured isError responses without crashing
+    const nullArgsRes = captureResponse({
+      jsonrpc: '2.0',
+      id: 7202,
+      method: 'tools/call',
+      params: { name: 'weave_init', arguments: null }
+    });
+    assert.equal(nullArgsRes.result.isError, true);
+    assert.match(nullArgsRes.result.content[0].text, /CRITICAL: 'dir' argument is required/);
+
+    const arrayArgsRes = captureResponse({
+      jsonrpc: '2.0',
+      id: 7203,
+      method: 'tools/call',
+      params: { name: 'weave_init', arguments: ['bad'] }
+    });
+    assert.equal(arrayArgsRes.result.isError, true);
+    assert.match(arrayArgsRes.result.content[0].text, /CRITICAL: 'arguments' must be a plain object/);
+
+    // 3. Explicit null optional fields on weave_init, weave_update, weave_read, and weave_discover_agents
+    const stageDir = path.join(tmp, 'runs', 'null_test_run', 'stage01_setup');
+    const agentDir = path.join(stageDir, 'agents', 'writer');
+    const initRes = captureResponse({
+      jsonrpc: '2.0',
+      id: 7204,
+      method: 'tools/call',
+      params: {
+        name: 'weave_init',
+        arguments: {
+          dir: agentDir,
+          type: null,
+          status: null,
+          conversation_id: null,
+          reset: null
+        }
+      }
+    });
+    assert.equal(initRes.result.isError, undefined, initRes.result.content[0].text);
+
+    const updRes = captureResponse({
+      jsonrpc: '2.0',
+      id: 7205,
+      method: 'tools/call',
+      params: {
+        name: 'weave_update',
+        arguments: {
+          dir: agentDir,
+          status: 'completed/pass',
+          type: null,
+          mirror_to: null,
+          conversation_id: null,
+          progress: 'Completed with pass detail'
+        }
+      }
+    });
+    assert.equal(updRes.result.isError, undefined, updRes.result.content[0].text);
+
+    // weave_read({ dir, dirs: null, stage_dir: null, mirror_to: null }) succeeds as single-dir mode
+    const readRes = captureResponse({
+      jsonrpc: '2.0',
+      id: 7206,
+      method: 'tools/call',
+      params: {
+        name: 'weave_read',
+        arguments: {
+          dir: agentDir,
+          dirs: null,
+          stage_dir: null,
+          mirror_to: null,
+          expected_status: 'completed'
+        }
+      }
+    });
+    assert.equal(readRes.result.isError, undefined, readRes.result.content[0].text);
+    assert.equal(JSON.parse(readRes.result.content[0].text).status, 'completed/pass');
+
+    // weave_discover_agents with filter_status: "completed" matches "completed/pass", and limit: null is treated as omitted
+    const discCompleted = captureResponse({
+      jsonrpc: '2.0',
+      id: 7207,
+      method: 'tools/call',
+      params: {
+        name: 'weave_discover_agents',
+        arguments: {
+          directory: stageDir,
+          filter_status: 'completed',
+          limit: null
+        }
+      }
+    });
+    assert.equal(discCompleted.result.isError, undefined, discCompleted.result.content[0].text);
+    const parsedDisc = JSON.parse(discCompleted.result.content[0].text);
+    assert.equal(parsedDisc.total_matching, 1);
+    assert.equal(parsedDisc.agents[0].status, 'completed/pass');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

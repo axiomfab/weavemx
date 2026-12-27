@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { parseInputEntry, inferLookupRoots, expandPathPattern, substitutePathVariables, isPathWithinRoot } from '../../../src/path_resolver.mjs';
 
 export { isPathWithinRoot };
+
+export const MAX_TEXT_OUTPUT_PREVIEW_BYTES = 256 * 1024;
+export const MAX_INLINE_MEDIA_BYTES = 64 * 1024 * 1024;
 
 /**
  * Checks existence and wildcard match count for an agent's declared inputs.
@@ -34,25 +38,41 @@ export function checkAgentInputs(agentDir, inputs, workspaceRoot, showDir) {
   const isAllowedInput = (candidatePath) => allowedRoots.some(root => isPathWithinRoot(candidatePath, root, false));
 
   return inputs.map(rawInput => {
-    if (typeof rawInput !== 'string') {
-      return { raw: String(rawInput), isWildcard: false, exists: false, count: 0 };
+    if (typeof rawInput !== 'string' || !rawInput.trim()) {
+      return { raw: String(rawInput ?? ''), isWildcard: false, exists: false, count: 0 };
     }
-    const { rawPath } = parseInputEntry(rawInput);
-    const substitutedPath = substitutePathVariables(rawPath, {
-      agentDir: resolvedAgentDir,
-      contextDir: effectiveContext,
-      workspaceRoot: effectiveWs
-    });
-    const isWildcard = substitutedPath.includes('*');
-    const matches = expandPathPattern(resolvedAgentDir, substitutedPath).filter(isAllowedInput);
-    const matchCount = matches.length;
+    try {
+      const { rawPath } = parseInputEntry(rawInput);
+      const substitutedPath = substitutePathVariables(rawPath, {
+        agentDir: resolvedAgentDir,
+        contextDir: effectiveContext,
+        workspaceRoot: effectiveWs
+      });
+      const isWildcard = substitutedPath.includes('*');
+      const matches = expandPathPattern(resolvedAgentDir, substitutedPath).filter((m) => {
+        if (!isAllowedInput(m)) return false;
+        try {
+          return fs.existsSync(m);
+        } catch {
+          return false;
+        }
+      });
+      const matchCount = matches.length;
 
-    return {
-      raw: rawInput,
-      isWildcard,
-      exists: matchCount > 0,
-      count: matchCount
-    };
+      return {
+        raw: rawInput,
+        isWildcard,
+        exists: matchCount > 0,
+        count: matchCount
+      };
+    } catch {
+      return {
+        raw: rawInput,
+        isWildcard: rawInput.includes('*'),
+        exists: false,
+        count: 0
+      };
+    }
   });
 }
 
@@ -61,7 +81,7 @@ const AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac']);
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.avi', '.mkv']);
 const BINARY_EXTS = new Set([
   '.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac',
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg',
   '.mp4', '.mov', '.webm', '.avi', '.mkv', '.zip', '.tar', '.gz', '.pdf'
 ]);
 
@@ -201,10 +221,125 @@ function readSingleOutputFile(filePath, displayName) {
     if (BINARY_EXTS.has(ext)) {
       return `[Media/Binary file: ${displayName} • ${formatFileSize(stat.size)}]`;
     }
-    return fs.readFileSync(filePath, 'utf-8');
+    if (stat.size <= MAX_TEXT_OUTPUT_PREVIEW_BYTES) {
+      return fs.readFileSync(filePath, 'utf-8');
+    }
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(MAX_TEXT_OUTPUT_PREVIEW_BYTES);
+      const bytesRead = fs.readSync(fd, buf, 0, MAX_TEXT_OUTPUT_PREVIEW_BYTES, 0);
+      const decoder = new StringDecoder('utf8');
+      const preview = decoder.write(buf.subarray(0, bytesRead));
+      return `${preview}\n\n[Truncated output preview (${formatFileSize(bytesRead)} of ${formatFileSize(stat.size)})]`;
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return null;
   }
+}
+
+/**
+ * Asynchronously reads a bounded slice (or full small payload) of a verified media file with HTTP Range support,
+ * avoiding synchronous event-loop stalls and >2 GiB ERR_FS_FILE_TOO_LARGE crashes.
+ * @param {string} resolvedPath
+ * @param {string | null | undefined} [rangeHeader]
+ * @param {number} [maxChunkBytes=MAX_INLINE_MEDIA_BYTES]
+ * @returns {Promise<{ status: number, buffer: Buffer, headers: Record<string, string> }>}
+ */
+export async function readMediaSlice(resolvedPath, rangeHeader = null, maxChunkBytes = MAX_INLINE_MEDIA_BYTES) {
+  const stat = await fs.promises.stat(resolvedPath);
+  const totalSize = stat.size;
+  const baseHeaders = {
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+  };
+
+  if (typeof rangeHeader === 'string' && rangeHeader.trim().toLowerCase().startsWith('bytes=')) {
+    const spec = rangeHeader.trim().slice(6).split(',')[0].trim();
+    const m = spec.match(/^(\d*)-(\d*)$/);
+    if (!m || (m[1] === '' && m[2] === '') || totalSize === 0) {
+      return {
+        status: 416,
+        buffer: Buffer.alloc(0),
+        headers: { ...baseHeaders, 'Content-Range': `bytes */${totalSize}`, 'Content-Length': '0' }
+      };
+    }
+    let start = 0;
+    let end = totalSize - 1;
+    if (m[1] === '') {
+      const suffixLen = Number(m[2]);
+      if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+        return {
+          status: 416,
+          buffer: Buffer.alloc(0),
+          headers: { ...baseHeaders, 'Content-Range': `bytes */${totalSize}`, 'Content-Length': '0' }
+        };
+      }
+      start = Math.max(0, totalSize - suffixLen);
+    } else {
+      start = Number(m[1]);
+      end = m[2] !== '' ? Math.min(totalSize - 1, Number(m[2])) : Math.min(totalSize - 1, start + maxChunkBytes - 1);
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize || end < start) {
+      return {
+        status: 416,
+        buffer: Buffer.alloc(0),
+        headers: { ...baseHeaders, 'Content-Range': `bytes */${totalSize}`, 'Content-Length': '0' }
+      };
+    }
+    const cappedEnd = Math.min(end, start + maxChunkBytes - 1);
+    const sliceLen = cappedEnd - start + 1;
+    const fh = await fs.promises.open(resolvedPath, 'r');
+    try {
+      const buf = Buffer.alloc(sliceLen);
+      const { bytesRead } = await fh.read(buf, 0, sliceLen, start);
+      const outBuf = bytesRead === sliceLen ? buf : buf.subarray(0, bytesRead);
+      return {
+        status: 206,
+        buffer: outBuf,
+        headers: {
+          ...baseHeaders,
+          'Content-Range': `bytes ${start}-${start + outBuf.length - 1}/${totalSize}`,
+          'Content-Length': String(outBuf.length)
+        }
+      };
+    } finally {
+      await fh.close();
+    }
+  }
+
+  if (totalSize > maxChunkBytes) {
+    const fh = await fs.promises.open(resolvedPath, 'r');
+    try {
+      const buf = Buffer.alloc(maxChunkBytes);
+      const { bytesRead } = await fh.read(buf, 0, maxChunkBytes, 0);
+      const outBuf = bytesRead === maxChunkBytes ? buf : buf.subarray(0, bytesRead);
+      return {
+        status: 206,
+        buffer: outBuf,
+        headers: {
+          ...baseHeaders,
+          'Content-Range': `bytes 0-${outBuf.length - 1}/${totalSize}`,
+          'Content-Length': String(outBuf.length)
+        }
+      };
+    } finally {
+      await fh.close();
+    }
+  }
+
+  const buffer = await fs.promises.readFile(resolvedPath);
+  return {
+    status: 200,
+    buffer,
+    headers: {
+      ...baseHeaders,
+      'Content-Length': String(buffer.length)
+    }
+  };
 }
 
 /**

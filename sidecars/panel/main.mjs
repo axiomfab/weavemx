@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import { buildSidecarIndexHtml, resolveHostTheme } from './lib/host_theme.mjs';
-import { getMediaMimeType, isPathWithinRoot, resolveSafeMediaPath } from './lib/input_verifier.mjs';
+import { getMediaMimeType, isPathWithinRoot, readMediaSlice, resolveSafeMediaPath } from './lib/input_verifier.mjs';
 import { evaluatePipelineStages, getActiveShowDir, getAllShowDirs, resolveEffectiveWorkspace, resolveSafeWorkspaceRoot } from './lib/pipeline.mjs';
 import { executeStatusUpdate, readStageAgents, readAllStagesAgents } from './lib/status_tool.mjs';
 
@@ -147,7 +147,7 @@ app.api('/api/status_update', (data) => {
 }, 'POST');
 
 // API: Serve media files (images, audio, video) for deliverable previews
-app.api('/api/media', (data) => {
+app.api('/api/media', async (data, req) => {
   if (!data || typeof data.path !== 'string' || !data.path.trim()) {
     return new Response(JSON.stringify({ error: 'CRITICAL: path parameter is required' }), {
       status: 400,
@@ -186,16 +186,12 @@ app.api('/api/media', (data) => {
     });
   }
 
-  const buffer = readFileSync(resolvedPath);
-  return new Response(buffer, {
-    status: 200,
+  const rangeHeader = req?.headers?.range || req?.headers?.Range || data?.range || null;
+  const slice = await readMediaSlice(resolvedPath, rangeHeader);
+  return new Response(slice.buffer, {
+    status: slice.status,
     contentType: mimeType,
-    headers: {
-      'Content-Length': String(buffer.length),
-      'Cache-Control': 'no-cache',
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
-    }
+    headers: slice.headers
   });
 }, 'GET');
 

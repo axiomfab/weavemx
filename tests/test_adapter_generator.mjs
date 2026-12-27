@@ -708,6 +708,43 @@ test('buildAdapters --check --out-dir, dryRun, dist Cleanup, CLI --help & Schema
   }
 });
 
+test('Cross-Harness Leak Guards, Resume Grammar, Post-Compaction Recovery & Stale Prose Cleanup (Issue #76)', () => {
+  for (const token of ['ask_question', 'TypeName:', 'trigger: always_on', 'sidecar_sdk']) {
+    assert.equal(AGY_EXCLUSIVE_IDENTIFIERS.includes(token), true, `Expected AGY_EXCLUSIVE_IDENTIFIERS to include '${token}'`);
+  }
+
+  for (const harnessId of ['agy', 'claude-code', 'codex', 'cursor']) {
+    const [config] = loadHarnessConfigs(HARNESSES_DIR, harnessId);
+    const files = renderHarnessFiles(config, { templatesDir: TEMPLATES_DIR, eol: '\n' });
+
+    const orchDoc = files.find((f) => f.kind === 'protocol' && f.name === 'weave-orchestrator');
+    const revAuth = files.find((f) => f.relativePath.endsWith('/references/authoring_revision.md'));
+    const parAuth = files.find((f) => f.relativePath.endsWith('/references/authoring_parallelization.md'));
+    const uiAuth = files.find((f) => f.relativePath.endsWith('/references/authoring_ui.md'));
+    const agentAuth = files.find((f) => f.relativePath.endsWith('/references/authoring_agent.md'));
+
+    // 1. Zero doubled "via resuming via" grammar in any rendered file
+    for (const f of files) {
+      assert.doesNotMatch(f.content, /\bvia resuming via\b/i, `Doubled 'via resuming via' in ${harnessId}:${f.relativePath}`);
+    }
+
+    // 2. Stale Tier 1 / Tier 2 prose and Example B outputs boilerplate removed everywhere
+    assert.doesNotMatch(revAuth.content, /Tier 1|Tier 2/i);
+    assert.match(revAuth.content, /declared `inputs`.*`Runtime Parameters`/);
+    assert.doesNotMatch(agentAuth.content, /\(outputs:\s*`\["illustration\.png"\]`\)/);
+
+    // 3. Multi-stage post-compaction / on-disk conversation_id recovery supported in weave-orchestrator
+    assert.match(orchDoc.content, /filter_status: "completed"/);
+
+    // 4. Non-agy harnesses never leak ask_question, TypeName:, trigger: always_on, or sidecar_sdk
+    if (harnessId !== 'agy') {
+      assert.doesNotMatch(revAuth.content, /\bask_question\b/);
+      assert.doesNotMatch(parAuth.content, /TypeName:/);
+      assert.doesNotMatch(uiAuth.content, /\bsidecar_sdk\b/);
+    }
+  }
+});
+
 
 
 

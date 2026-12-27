@@ -78,6 +78,10 @@ export const AGY_EXCLUSIVE_IDENTIFIERS = Object.freeze([
   'send_message',
   'manage_subagents',
   'call_mcp_tool',
+  'ask_question',
+  'TypeName:',
+  'trigger: always_on',
+  'sidecar_sdk',
   '<appDataDir>',
   'inheritCustomizations',
   'inheritMcp',
@@ -676,8 +680,10 @@ export function buildTemplateContext(config) {
       : 'Wait for `CLUSTER_COMPLETED` and keep the cluster `stage_orchestrator` session idle.';
 
     orchGateRevisionRouting = isAgy
-      ? `route feedback via \`${tools.resume}\` to the idle \`stage_orchestrator\` for \`<stage_slug>\` (or directly to the worker's persisted \`conversation_id\` via \`weave_read\` / \`weave_discover_agents\` in stageless mode—never spawn duplicates)`
-      : `route feedback ${viaResume} to the idle \`stage_orchestrator\` for \`<stage_slug>\` (or directly to the worker's persisted \`conversation_id\` / \`${handle}\` via \`weave_read\` / \`weave_discover_agents\` in stageless mode—never spawn duplicates)`;
+      ? `route feedback via \`${tools.resume}\` to the idle \`stage_orchestrator\` for \`<stage_slug>\`—or, in stageless mode or when no live \`stage_orchestrator\` handle is in session context (e.g. post-compaction or post-run edits), recover the target worker's persisted \`conversation_id\` from disk via \`weave_read\` / \`weave_discover_agents\` (\`filter_status: "completed"\`) and message it directly (never spawn duplicates)`
+      : config.supportsNestedSubagents === false
+        ? `recover the target worker's persisted \`conversation_id\` / \`${handle}\` (from session memory or on disk via \`weave_read\` / \`weave_discover_agents\` with \`filter_status: "completed"\`) and route feedback ${viaResume} directly to that worker (never spawn duplicates)`
+        : `route feedback ${viaResume} to the idle \`stage_orchestrator\` for \`<stage_slug>\`—or, in stageless mode or when no live \`stage_orchestrator\` handle is in session context (e.g. post-compaction or post-run edits), recover the target worker's persisted \`conversation_id\` / \`${handle}\` from disk via \`weave_read\` / \`weave_discover_agents\` (\`filter_status: "completed"\`) and resume it directly (never spawn duplicates)`;
 
     weaveAgentWakeupTrigger = isSameResumeTool
       ? `\`${tools.resume}\` (\`resume\`)`
@@ -737,7 +743,9 @@ export function buildTemplateContext(config) {
     orchProtocolBTail =
       'Wait for `CLUSTER_COMPLETED` and keep all cluster child directories intact on disk.';
 
-    orchGateRevisionRouting = `route feedback via stateless disk-backed fallback by re-dispatching \`stage_orchestrator\` for \`<stage_slug>\` via ${viaSubagent} (or re-dispatching the target worker directly in its existing \`<dir>/\` CWD discovered via \`weave_read\` / \`weave_discover_agents\` in stageless mode so it updates deliverables on disk in place)`;
+    orchGateRevisionRouting = config.supportsNestedSubagents === false
+      ? `route feedback via stateless disk-backed fallback by re-dispatching the target worker via ${viaSubagent} in its existing \`<dir>/\` CWD (discovered via \`weave_read\` / \`weave_discover_agents\` with \`filter_status: "completed"\`) so it updates deliverables on disk in place`
+      : `route feedback via stateless disk-backed fallback by re-dispatching \`stage_orchestrator\` for \`<stage_slug>\` via ${viaSubagent} (or re-dispatching the target worker directly in its existing \`<dir>/\` CWD discovered via \`weave_read\` / \`weave_discover_agents\` with \`filter_status: "completed"\` so it updates deliverables on disk in place)`;
 
     weaveAgentWakeupTrigger = `stateless re-dispatch via \`${tools.subagent}\``;
 
@@ -992,12 +1000,69 @@ export function buildTemplateContext(config) {
   const authoringTemplateRouteFeedback = isAgy
     ? 'via `send_message`'
     : revision.mode === 'resume'
-      ? `via ${resumeActionVerb}`
+      ? isSameResumeTool
+        ? `by ${resumeActionVerb}`
+        : `via ${resumeActionVerb}`
       : `via \`${tools.subagent}\` in its existing working directory`;
 
   const authoringRevisionResearchDispatch = isAgy
     ? 'batch-dispatch a dedicated read-only `research` subagent (`TypeName: "research"`, `Model: "inherit"`) to:'
     : `batch-dispatch a dedicated read-only research subagent via \`${tools.subagent}\` (model \`"${models.inherit}"\`) to:`;
+
+  const authoringRevisionPhase4Heading = isAgy
+    ? '### Phase 4: Present Summary & Prompt via `ask_question`'
+    : '### Phase 4: Present Summary & Request User Selection';
+
+  const authoringRevisionPhase4PromptBlock = isAgy
+    ? [
+        '2. **Invoke `ask_question`**:',
+        '   ```json',
+        '   {',
+        '     "questions": [',
+        '       {',
+        '         "question": "Which fixes would you like to apply?",',
+        '         "is_multi_select": false,',
+        '         "options": [',
+        '           "(Recommended) Apply (1) and (2) — Fix current outcome (c1..cx) and apply pipeline improvements (r1..ry)",',
+        '           "Apply (1) only — Fix current outcome (c1..cx) in runs/<context_slug>/",',
+        '           "Apply (2) only — Apply pipeline improvements (r1..ry) to agents/orchestrator",',
+        '           "Do nothing"',
+        '         ]',
+        '       }',
+        '     ]',
+        '   }',
+        '   ```'
+      ].join('\n')
+    : [
+        '2. **Prompt User for Selection**:',
+        `   Ask the user (using ${authoringHarnessLabel}'s interactive question prompt or numbered chat options) to choose one of:`,
+        '   - **(Recommended) Apply (1) and (2)** — Fix current outcome (`c1..cx`) and apply pipeline improvements (`r1..ry`)',
+        '   - **Apply (1) only** — Fix current outcome (`c1..cx`) in `runs/<context_slug>/`',
+        '   - **Apply (2) only** — Apply pipeline improvements (`r1..ry`) to agents/orchestrator',
+        '   - **Do nothing**'
+      ].join('\n');
+
+  const authoringParallelIntro = isAgy
+    ? 'WeaveMX uses the lean **`stage_orchestrator`** custom subagent (`TypeName: "stage_orchestrator"`, `~8.5K–9.5K` cold-start tokens vs. `18K–27K` for `self`) at **two encapsulation boundaries**:'
+    : supportsNested
+      ? `WeaveMX uses the lean **\`stage_orchestrator\`** custom subagent (dispatched via \`${tools.subagent}\`, isolating intra-stage loops from the Root Orchestrator's context window) at **two encapsulation boundaries**:`
+      : `WeaveMX supports declarative multi-agent concurrency and sub-orchestrator clustering in ${authoringHarnessLabel} (where custom subagents execute single-level worker calls via \`${tools.subagent}\`) across **two structural boundaries**:`;
+
+  const authoringParallelBoundary1 = isAgy
+    ? '1. **Per-Stage Sub-Orchestration (Automatic in Multi-Stage Pipelines)**: `weave-orchestrator` automatically delegates each stage (`S1..SN`) to its own `stage_orchestrator` (`Mode: stage`) and keeps it idle upon completion (never `kill`), isolating heavy intra-stage loops from the Root Orchestrator\'s KV-cache while preserving child worker sessions for surgical edits.'
+    : !supportsNested
+      ? `1. **Per-Stage Sequential Scoping (Multi-Stage Pipelines)**: Because ${authoringHarnessLabel} custom subagents cannot spawn nested child subagents, \`weave-orchestrator\` loads only one \`orchestrator/<stage_file>.md\` guide at a time from the Root Orchestrator and preserves completed worker sandboxes for surgical ${revision.mode === 'resume' ? resumeActionVerb : 'stateless disk-backed'} edits.`
+      : revision.mode === 'resume'
+        ? `1. **Per-Stage Sub-Orchestration (Automatic in Multi-Stage Pipelines)**: \`weave-orchestrator\` automatically delegates each stage (\`S1..SN\`) to its own \`stage_orchestrator\` (\`Mode: stage\`) via \`${tools.subagent}\` and keeps its session idle upon completion, isolating heavy intra-stage loops from the Root Orchestrator's context while preserving child worker sessions for surgical ${resumeActionVerb} edits.`
+        : `1. **Per-Stage Sub-Orchestration (Automatic in Multi-Stage Pipelines)**: \`weave-orchestrator\` automatically delegates each stage (\`S1..SN\`) to its own \`stage_orchestrator\` (\`Mode: stage\`) via \`${tools.subagent}\` and preserves completed stage directories on disk for surgical stateless revisions.`;
+
+  const authoringParallelZeroBoilerplate = isAgy
+    ? '3. **Zero Runtime Boilerplate**: Do not write sub-orchestrator runtime rules (such as `TypeName: "stage_orchestrator"`, zero `weave.md` creation, idle session preservation, or shared root scoping) into stage guides—`weave-orchestrator` and `stage_orchestrator` enforce them automatically.'
+    : '3. **Zero Runtime Boilerplate**: Do not write sub-orchestrator runtime rules (such as `stage_orchestrator` dispatch parameters, zero `weave.md` creation, session/sandbox preservation, or shared root scoping) into stage guides—`weave-orchestrator` and `stage_orchestrator` enforce them automatically.';
+
+  const authoringUiIntro = isAgy
+    ? 'In WeaveMX, UI sidecars are decoupled from agent execution: orchestrators and subagents write canonical `weave.md` files to `runs/<context_slug>/`, and the Node.js sidecar (`sidecar_sdk`) observes the filesystem.'
+    : 'In WeaveMX, UI viewers are decoupled from agent execution: orchestrators and subagents write canonical `weave.md` files to `runs/<context_slug>/`, and the WeaveMX VS Code Custom Editor extension (or a local Node.js watcher) observes the filesystem directly.';
 
   const context = {
     // Signatures from src/tool_schemas.mjs
@@ -1058,6 +1123,12 @@ export function buildTemplateContext(config) {
     AUTHORING_ORCH_REVISION_VS_RESET: authoringOrchRevisionVsReset,
     AUTHORING_TEMPLATE_ROUTE_FEEDBACK: authoringTemplateRouteFeedback,
     AUTHORING_REVISION_RESEARCH_DISPATCH: authoringRevisionResearchDispatch,
+    AUTHORING_REVISION_PHASE4_HEADING: authoringRevisionPhase4Heading,
+    AUTHORING_REVISION_PHASE4_PROMPT_BLOCK: authoringRevisionPhase4PromptBlock,
+    AUTHORING_PARALLEL_INTRO: authoringParallelIntro,
+    AUTHORING_PARALLEL_BOUNDARY_1: authoringParallelBoundary1,
+    AUTHORING_PARALLEL_ZERO_BOILERPLATE: authoringParallelZeroBoilerplate,
+    AUTHORING_UI_INTRO: authoringUiIntro,
 
     // Agent & Orchestrator protocol clauses
     PROVISIONER_INVOKE_CALL: provisionerInvokeCall,
@@ -1686,7 +1757,8 @@ export function verifyGeneratedAdapter(config, renderedFiles) {
       config.tools.manageSubagents,
       config.mcp.wrapperTool,
       config.mcp.schemaGlob,
-      config.uiTrackerLink
+      config.uiTrackerLink,
+      config.targets.protocolFormat === 'rule' ? 'trigger: always_on' : null
     ].filter((v) => typeof v === 'string' && v.length > 0)
   );
   const agentFormat = config.targets.agentFormat || 'md';

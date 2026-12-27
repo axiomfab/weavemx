@@ -64,13 +64,13 @@ Draft an age-calibrated KidsWiki article with an embedded illustration placehold
 ## Agents
 
 ### Writer Agent: `writer`
-* **Instructions**: [stage1_writer.md](.agent/agents/stage1_writer.md)
+* **Instructions**: `.agent/agents/stage1_writer.md`
 * **Working Directory**: `${RUN_DIR}/stage01_editorial/agents/writer/`
 * **Outputs**:
   - `draft.md: ${RUN_DIR}/01_draft.md`
 
 ### Fact Checker Agent: `fact_checker`
-* **Instructions**: [stage1_fact_checker.md](.agent/agents/stage1_fact_checker.md)
+* **Instructions**: `.agent/agents/stage1_fact_checker.md`
 * **Working Directory**: `${RUN_DIR}/stage01_editorial/agents/fact_checker/`
 * **Inputs**:
   - `../writer/draft.md`
@@ -78,7 +78,7 @@ Draft an age-calibrated KidsWiki article with an embedded illustration placehold
   - `fact_audit.md`
 
 ### Age Checker Agent: `age_checker`
-* **Instructions**: [stage1_age_checker.md](.agent/agents/stage1_age_checker.md)
+* **Instructions**: `.agent/agents/stage1_age_checker.md`
 * **Working Directory**: `${RUN_DIR}/stage01_editorial/agents/age_checker/`
 * **Inputs**:
   - `../writer/draft.md`
@@ -114,7 +114,7 @@ Extract the approved alt-text visual prompt from `01_draft.md` and generate `02_
 ## Agents
 
 ### Illustrator Agent: `illustrator`
-* **Instructions**: [stage2_illustrator.md](.agent/agents/stage2_illustrator.md)
+* **Instructions**: `.agent/agents/stage2_illustrator.md`
 * **Working Directory**: `${RUN_DIR}/stage02_publishing/agents/illustrator/`
 * **Inputs**:
   - `draft.md: ${RUN_DIR}/01_draft.md`
@@ -440,10 +440,10 @@ All directory arguments (`dir`, `dirs`, `stage_dir`, `directory`, `mirror_to`) m
 
 | Tool | Role | Summary |
 | :--- | :--- | :--- |
-| `weave_init` | Orchestrator / Provisioner | Creates `weave.md` (`type`: `"agent"` or `"orchestrator"`, `status`, `instructions_file`, `inputs`, `outputs`, `conversation_id`). |
+| `weave_init` | Orchestrator / Provisioner | Creates or resets (`reset: true`) `weave.md` (`type`: `"agent"` or `"orchestrator"`, `status`, `instructions_file`, `inputs`, `outputs`, `conversation_id`). |
 | `weave_verify` | Worker (Turn 1 & wakeup) | Verifies workspace identity and resolves declared `inputs` into `resolved_inputs` vs. `pending_inputs`. |
-| `weave_update` | Orchestrator / Worker | Updates `status`, appends a timestamped log note, records `conversation_id`, and verifies/promotes `outputs` on `completed`. |
-| `weave_read` | Orchestrator | Verifies single (`dir`) or batch (`dirs`, `stage_dir`) worker status, `outputs` on disk, and `conversation_id`. |
+| `weave_update` | Orchestrator / Worker | Updates `status`, appends a timestamped log note, records `conversation_id`, and verifies/promotes `outputs` on `completed` or `awaiting_review`. |
+| `weave_read` | Orchestrator | Verifies single (`dir`) or batch (`dirs`, `stage_dir`) worker status, `outputs` on disk, and `conversation_id` (and optionally mirrors verified orchestrator outputs via `mirror_to`). |
 | `weave_discover_agents` | Orchestrator (Phase 2) | Scans a stage or run directory for provisioned worker `weave.md` manifests matching `filter_status` (default `"initialized"`). |
 
 ## The `weave.md` Manifest Contract
@@ -522,7 +522,7 @@ Every run is scoped to `runs/kidswiki_<topic_slug>_age<target_age>/`.
 
 ## Multi-Platform Harness Adapters
 
-WeaveMX maintains its core orchestration/worker skills (`weave-orchestrator`, `weave-agent`, `orchestrator-agent-instantiation`, `orchestrator-agent-execution`) and control-plane subagents (`provisioner`, `stage_orchestrator`) as canonical templates in `adapters/templates/` paired with declarative JSON configs in `adapters/harnesses/` (validated against [`adapters/schema.json`](adapters/schema.json)).
+WeaveMX maintains all 5 compiled protocol skills (`weave-orchestrator`, `weave-agent`, `weave-authoring` plus its 6 `references/authoring_*.md` playbooks, `orchestrator-agent-instantiation`, `orchestrator-agent-execution`) and control-plane subagents (`provisioner`, `stage_orchestrator`) as canonical templates in `adapters/templates/` paired with declarative JSON configs in `adapters/harnesses/` (validated against [`adapters/schema.json`](adapters/schema.json)).
 
 ### Built-In Harnesses
 
@@ -530,7 +530,7 @@ WeaveMX maintains its core orchestration/worker skills (`weave-orchestrator`, `w
 | :--- | :--- | :--- | :--- | :--- |
 | `agy` | [`agy.json`](adapters/harnesses/agy.json) | `skills/<name>/SKILL.md` (in-repo) | `agents/*.md` & `.agent/agents/*.md` | Stateful (`send_message`) |
 | `claude-code` | [`claude-code.json`](adapters/harnesses/claude-code.json) | `.claude/skills/<name>/SKILL.md` | `.claude/agents/*.md` | Stateful (`Task` resume) |
-| `codex` | [`codex.json`](adapters/harnesses/codex.json) | `.codex/skills/<name>/SKILL.md` | `.codex/agents/*.md` | Stateless disk-backed fallback |
+| `codex` | [`codex.json`](adapters/harnesses/codex.json) | `.agents/skills/<name>/SKILL.md` | `.codex/agents/*.toml` | Stateful (`send_input`) |
 | `cursor` | [`cursor.json`](adapters/harnesses/cursor.json) | `.cursor/rules/<name>.mdc` | `.cursor/agents/*.md` | Stateless disk-backed fallback |
 
 ### Generating Adapters

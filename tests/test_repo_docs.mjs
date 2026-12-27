@@ -349,3 +349,63 @@ test('Examples Links, Sidecar Kit Optional Assets & Anti-UI-Slop Playbooks (Issu
     );
   }
 });
+
+test('Rule Scoping, 4-Way Version Parity, README/DESIGN Alignment & CI Workflow Hardening (Issue #85)', async () => {
+  const vm = await import('node:vm');
+
+  // 1. 4-way version parity across package.json, plugin.json, extensions/vscode-viewer/package.json, and .release-please-manifest.json
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const pluginManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
+  const viewerPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'extensions', 'vscode-viewer', 'package.json'), 'utf8'));
+  const releaseManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.release-please-manifest.json'), 'utf8'));
+
+  assert.match(rootPkg.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(pluginManifest.version, rootPkg.version, 'plugin.json version must match package.json');
+  assert.equal(viewerPkg.version, rootPkg.version, 'extensions/vscode-viewer/package.json version must match package.json');
+  assert.equal(releaseManifest['.'], rootPkg.version, '.release-please-manifest.json "." version must match package.json');
+
+  // 2. rules/minimal_frontmatter.md has YAML glob frontmatter scoped strictly to **/weave.md
+  const ruleText = fs.readFileSync(path.join(REPO_ROOT, 'rules', 'minimal_frontmatter.md'), 'utf8');
+  assert.equal(checkStrictAscii(ruleText).ok, true, 'rules/minimal_frontmatter.md must be strict ASCII');
+  assert.match(ruleText, /^---\r?\ntrigger:\s*glob\r?\nglobs:\r?\n\s*-\s*"\*\*\/weave\.md"/);
+  assert.doesNotMatch(ruleText, /in any markdown file/i);
+
+  // 3. README.md documents weave_init reset, all 5 compiled skills (including weave-authoring + playbooks), and Codex .agents/skills + .toml
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /\|\s*`weave_init`\s*\|[^\n]*`reset:\s*true`/);
+  assert.match(readme, /5 compiled protocol skills[^\n]*`weave-authoring`[^\n]*`references\/authoring_\*\.md`/);
+  assert.match(readme, /\|\s*`codex`\s*\|[^\n]*`\.agents\/skills\/<name>\/SKILL\.md`[^\n]*`\.codex\/agents\/\*\.toml`/);
+
+  // 4. AgentPanel card header chip for total_acts/total_segments renders CSS .weave-sep-dot without raw U+2022 bullet
+  const agentPanelCode = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'panel', 'trackers', 'agent_panel.js'), 'utf8');
+  const panelCtx = { window: {}, console };
+  vm.createContext(panelCtx);
+  vm.runInContext(agentPanelCode, panelCtx);
+  const box = { innerHTML: '', querySelectorAll: () => [] };
+  panelCtx.window.AgentPanel.render(box, {
+    stages: [{
+      num: 1,
+      name: 'Outline',
+      nodes: [{
+        type: 'agent',
+        id: 'showrunner',
+        name: 'showrunner',
+        frontmatter: { status: 'completed', total_acts: 3, total_segments: 12 }
+      }]
+    }]
+  });
+  assert.match(box.innerHTML, /3 Acts<span class="weave-sep-dot" aria-hidden="true"><\/span>12 Segments/);
+  assert.doesNotMatch(box.innerHTML, /\u2022|&bull;/);
+
+  // 5. ci.yml has concurrency cancellation, windows-latest matrix, and build-adapters --check; release.yml scopes write permissions to job level
+  const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.equal(checkStrictAscii(ciYml).ok, true, '.github/workflows/ci.yml must be strict ASCII');
+  assert.match(ciYml, /concurrency:\s*\r?\n\s*group:/);
+  assert.match(ciYml, /cancel-in-progress:\s*true/);
+  assert.match(ciYml, /os:\s*\[ubuntu-latest,\s*windows-latest\]/);
+  assert.match(ciYml, /node scripts\/build-adapters\.mjs --check/);
+
+  const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(releaseYml, /^permissions:\s*\{\}/m);
+  assert.match(releaseYml, /release-please:\s*\r?\n\s*runs-on:\s*ubuntu-latest\s*\r?\n\s*permissions:\s*\r?\n\s*contents:\s*write\s*\r?\n\s*pull-requests:\s*write/);
+});

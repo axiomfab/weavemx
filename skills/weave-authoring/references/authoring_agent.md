@@ -113,5 +113,5 @@ You extract the illustration prompt from `draft.md` (bound via `draft.md: ${RUN_
 Operate as a WeaveMX agent. You MUST use the `weave-agent` skill to manage your status and lifecycle at every step.
 
 # Role Specifics
-* **Output Target**: Save your visual asset to `illustration.png` (outputs: `["illustration.png"]`).
+* **Output Target**: Save your visual asset to `illustration.png`.
 ```

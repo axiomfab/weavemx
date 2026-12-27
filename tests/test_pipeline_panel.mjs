@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluatePipelineStages, getActiveShowDir, getAllShowDirs, extractShowTitle, parseOrchestratorState, resolveEffectiveWorkspace, detectWorktreeInfo, splitOrchestratorStatus } from '../sidecars/panel/lib/pipeline.mjs';
+import { evaluatePipelineStages, getActiveShowDir, getAllShowDirs, getVerifiedWorktreeRoots, resolveRequestedContextDir, extractShowTitle, parseOrchestratorState, resolveEffectiveWorkspace, detectWorktreeInfo, splitOrchestratorStatus } from '../sidecars/panel/lib/pipeline.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -864,6 +864,49 @@ describe('Pipeline Panel Stage Evaluation', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
       rmSync(extWt, { recursive: true, force: true });
+    }
+  });
+
+  it('External Worktree Selection, Relative Context Resolution & ENOTDIR Guard (Issue #70): resolveRequestedContextDir handles external .git/worktrees runs, relative paths, and non-directory files', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'weavemx-ctx-res-'));
+    const extWt = mkdtempSync(join(tmpdir(), 'weavemx-ctx-extwt-'));
+    const unverifiedOut = mkdtempSync(join(tmpdir(), 'weavemx-ctx-unverified-'));
+    try {
+      const mainRun = join(tmp, 'runs', 'run_main');
+      const extRun = join(extWt, 'runs', 'run_external');
+      const unverifiedRun = join(unverifiedOut, 'runs', 'run_unverified');
+      mkdirSync(join(mainRun, 'stage01_setup'), { recursive: true });
+      mkdirSync(join(extRun, 'stage01_setup'), { recursive: true });
+      mkdirSync(join(unverifiedRun, 'stage01_setup'), { recursive: true });
+
+      const rootWeaveFile = join(tmp, 'weave.md');
+      writeFileSync(rootWeaveFile, '---\ntype: "orchestrator"\nstatus: "initialized"\n---\n', 'utf8');
+
+      // Link extWt bidirectionally via .git/worktrees/wt-ext
+      writeFileSync(join(extWt, '.git'), `gitdir: ${join(tmp, '.git', 'worktrees', 'wt-ext')}\n`, 'utf8');
+      mkdirSync(join(tmp, '.git', 'worktrees', 'wt-ext'), { recursive: true });
+      writeFileSync(join(tmp, '.git', 'worktrees', 'wt-ext', 'gitdir'), `${join(extWt, '.git')}\n`, 'utf8');
+
+      assert.deepEqual(getVerifiedWorktreeRoots(tmp), [resolve(extWt)]);
+
+      // 1. Relative contextDir resolves against workspaceDir (independent of process.cwd())
+      assert.equal(resolveRequestedContextDir(tmp, { contextDir: 'runs/run_main' }), resolve(mainRun));
+
+      // 2. External verified .git/worktrees run is accepted (does not snap back to mainRun)
+      assert.equal(resolveRequestedContextDir(tmp, { contextDir: extRun }), resolve(extRun));
+
+      // 3. Passing a file path (e.g. /ws/weave.md) does NOT return the file path (preventing ENOTDIR 500)
+      const fallbackFromFile = resolveRequestedContextDir(tmp, { contextDir: rootWeaveFile });
+      assert.notEqual(fallbackFromFile, resolve(rootWeaveFile));
+      assert.ok(fallbackFromFile === mainRun.replace(/\\/g, '/') || fallbackFromFile === extRun.replace(/\\/g, '/'));
+
+      // 4. Unverified external directory outside workspace and .git/worktrees is rejected
+      const fallbackFromUnverified = resolveRequestedContextDir(tmp, { contextDir: unverifiedRun });
+      assert.notEqual(fallbackFromUnverified, resolve(unverifiedRun));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+      rmSync(extWt, { recursive: true, force: true });
+      rmSync(unverifiedOut, { recursive: true, force: true });
     }
   });
 });

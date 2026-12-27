@@ -957,3 +957,76 @@ test('VSIX ZIP Bounds & Release Workflow Hardening (#82) - enforces PKZIP path/n
   const runBlock = releaseYml.slice(releaseYml.indexOf('run: |'));
   assert.doesNotMatch(runBlock, /\$\{\{/, 'run: script block must not directly interpolate ${{ ... }} expressions');
 });
+
+test('WeaveCustomEditorProvider External Git Worktrees (Issue #70) - supports selecting, watching, viewing raw markdown, and serving media from external .git/worktrees runs', async () => {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-vsce-main-'));
+  const extWt = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-vsce-extwt-'));
+  const unverifiedWs = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-vsce-unverified-'));
+
+  try {
+    const mainRun = path.join(tmpWs, 'runs', 'main_run');
+    const extRun = path.join(extWt, 'runs', 'ext_wt_run');
+    const unverifiedRun = path.join(unverifiedWs, 'runs', 'unverified_run');
+
+    fs.mkdirSync(path.join(mainRun, 'stage01_editorial'), { recursive: true });
+    fs.mkdirSync(path.join(extRun, 'stage01_editorial', 'agents', 'illustrator'), { recursive: true });
+    fs.mkdirSync(path.join(unverifiedRun, 'stage01_editorial'), { recursive: true });
+
+    const mainWeave = path.join(mainRun, 'weave.md');
+    const extWeave = path.join(extRun, 'weave.md');
+    fs.writeFileSync(mainWeave, '---\ntype: "orchestrator"\nstatus: "stage01_editorial/in_progress"\n---\n', 'utf8');
+    fs.writeFileSync(extWeave, '---\ntype: "orchestrator"\nstatus: "stage01_editorial/completed"\n---\n', 'utf8');
+    fs.writeFileSync(
+      path.join(extRun, 'stage01_editorial', 'agents', 'illustrator', 'weave.md'),
+      '---\ntype: "agent"\nstatus: "completed"\noutputs:\n  - "cover.png"\n---\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(extRun, 'stage01_editorial', 'agents', 'illustrator', 'cover.png'), 'PNG_EXT', 'utf8');
+
+    // Bidirectionally link extWt via .git/worktrees/ext-feat
+    fs.writeFileSync(path.join(extWt, '.git'), `gitdir: ${path.join(tmpWs, '.git', 'worktrees', 'ext-feat')}\n`, 'utf8');
+    fs.mkdirSync(path.join(tmpWs, '.git', 'worktrees', 'ext-feat'), { recursive: true });
+    fs.writeFileSync(path.join(tmpWs, '.git', 'worktrees', 'ext-feat', 'gitdir'), `${path.join(extWt, '.git')}\n`, 'utf8');
+
+    const mockHost = createMockVscode(tmpWs);
+    const provider = new viewerExt.WeaveCustomEditorProvider(
+      { extensionPath: EXT_DIR },
+      { vscodeApi: mockHost.vscodeApi, watcherDebounceMs: 0 }
+    );
+    const { panel, postedMessages, sendFromWebview, disposePanel } = createMockWebviewPanel();
+    await provider.resolveCustomTextEditor({ uri: mockHost.vscodeApi.Uri.file(mainWeave) }, panel);
+
+    // 1. localResourceRoots includes external worktree root so Webview media loads cleanly
+    const rootFsPaths = panel.webview.options.localResourceRoots.map((u) => path.resolve(u.fsPath));
+    assert.ok(rootFsPaths.includes(path.resolve(extWt)), 'localResourceRoots must include verified external worktree root');
+
+    // 2. Watchers registered on both workspaceRoot and external worktree root (4 total)
+    assert.equal(mockHost.watchers.length, 4);
+
+    // 3. Selecting external worktree run succeeds and attaches webviewUri to external media
+    await sendFromWebview({ type: 'selectContext', contextDir: extRun });
+    const extPayload = postedMessages[postedMessages.length - 1].payload;
+    assert.equal(extPayload.selectedContextDir, extRun.replace(/\\/g, '/'));
+    assert.equal(extPayload.stages[1].status, 'completed');
+    const extMediaItem = extPayload.stageAgents[0].nodes[0].outputItems[0];
+    assert.match(extMediaItem.webviewUri, /^https:\/\/file\+\.vscode-resource\.vscode-cdn\.net\//);
+
+    // 4. viewRawMarkdown opens external worktree run's weave.md
+    await sendFromWebview({ type: 'viewRawMarkdown', contextDir: extRun });
+    const openExtRaw = mockHost.executedCommands.find((c) => c.id === 'vscode.openWith' && c.args[1] === 'default');
+    assert.ok(openExtRaw);
+    assert.equal(path.resolve(openExtRaw.args[0].fsPath), path.resolve(extWeave));
+
+    // 5. Unverified external directory and non-directory file paths are rejected by selectContext
+    const countBefore = postedMessages.length;
+    await sendFromWebview({ type: 'selectContext', contextDir: unverifiedRun });
+    await sendFromWebview({ type: 'selectContext', contextDir: mainWeave });
+    assert.equal(postedMessages.length, countBefore);
+
+    disposePanel();
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+    fs.rmSync(extWt, { recursive: true, force: true });
+    fs.rmSync(unverifiedWs, { recursive: true, force: true });
+  }
+});

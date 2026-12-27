@@ -82,6 +82,7 @@ async function loadPanelCoreModules(extensionPath) {
     evaluatePipelineStages: pipelineMod.evaluatePipelineStages,
     getAllShowDirs: pipelineMod.getAllShowDirs,
     getActiveShowDir: pipelineMod.getActiveShowDir,
+    getVerifiedWorktreeRoots: pipelineMod.getVerifiedWorktreeRoots,
     resolveEffectiveWorkspace: pipelineMod.resolveEffectiveWorkspace,
     detectWorktreeInfo: pipelineMod.detectWorktreeInfo,
     readAllStagesAgents: statusToolMod.readAllStagesAgents,
@@ -542,15 +543,56 @@ class WeaveCustomEditorProvider {
     const initialFocusStageNum = inferred.focusStageNum;
     const initialFocusCardId = inferred.focusCardId;
 
+    const isExistingDir = (dirPath) => {
+      try {
+        return fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory();
+      } catch {
+        return false;
+      }
+    };
+
+    const normalizeRootKey = (p) => {
+      const resolved = path.resolve(p);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+
+    const effectiveInitialWs = mods.resolveEffectiveWorkspace(workspaceRoot, currentContextDir);
+    const collectExternalAllowedRoots = () => {
+      const seen = new Set([normalizeRootKey(workspaceRoot)]);
+      const externalRoots = [];
+      const tryAddRoot = (candidateRoot) => {
+        if (!candidateRoot || !isExistingDir(candidateRoot)) return;
+        const resolved = path.resolve(candidateRoot);
+        const key = normalizeRootKey(resolved);
+        if (seen.has(key)) return;
+        if (mods.isPathWithinRoot(resolved, workspaceRoot, true)) return;
+        seen.add(key);
+        externalRoots.push(resolved);
+      };
+
+      tryAddRoot(effectiveInitialWs);
+      if (typeof mods.getVerifiedWorktreeRoots === 'function' && isExistingDir(workspaceRoot)) {
+        for (const wtRoot of mods.getVerifiedWorktreeRoots(workspaceRoot)) {
+          tryAddRoot(wtRoot);
+        }
+      }
+      if (typeof mods.getAllShowDirs === 'function' && isExistingDir(workspaceRoot)) {
+        for (const item of mods.getAllShowDirs(workspaceRoot)) {
+          if (item && typeof item.path === 'string') {
+            tryAddRoot(mods.resolveEffectiveWorkspace(workspaceRoot, item.path));
+          }
+        }
+      }
+      return externalRoots;
+    };
+
+    const initialExternalRoots = collectExternalAllowedRoots();
     const localRoots = [
       vscode.Uri.file(this.context.extensionPath),
       vscode.Uri.file(mods.panelRoot),
-      vscode.Uri.file(workspaceRoot)
+      vscode.Uri.file(workspaceRoot),
+      ...initialExternalRoots.map((extRoot) => vscode.Uri.file(extRoot))
     ];
-    const effectiveInitialWs = mods.resolveEffectiveWorkspace(workspaceRoot, currentContextDir);
-    if (effectiveInitialWs && path.resolve(effectiveInitialWs) !== path.resolve(workspaceRoot)) {
-      localRoots.push(vscode.Uri.file(effectiveInitialWs));
-    }
 
     webviewPanel.webview.options = {
       enableScripts: true,
@@ -571,15 +613,26 @@ class WeaveCustomEditorProvider {
         toWebviewMediaUri
       });
 
+    const isAllowedContextCandidate = (candidateDir, allowEqualRoot) => {
+      if (!isExistingDir(candidateDir)) return false;
+      if (mods.isPathWithinRoot(candidateDir, workspaceRoot, allowEqualRoot)) return true;
+      for (const extRoot of collectExternalAllowedRoots()) {
+        if (mods.isPathWithinRoot(candidateDir, extRoot, allowEqualRoot)) return true;
+      }
+      if (typeof mods.getAllShowDirs === 'function' && isExistingDir(workspaceRoot)) {
+        return mods.getAllShowDirs(workspaceRoot).some(
+          (item) => item && typeof item.path === 'string' && path.resolve(item.path) === candidateDir
+        );
+      }
+      return false;
+    };
+
     const resolveTargetWeaveUri = (requestedContextDir) => {
       if (typeof requestedContextDir === 'string' && requestedContextDir.trim()) {
         const candidateDir = path.resolve(requestedContextDir.trim());
-        const isAllowed =
-          mods.isPathWithinRoot(candidateDir, workspaceRoot, true) ||
-          (effectiveInitialWs && mods.isPathWithinRoot(candidateDir, effectiveInitialWs, true));
-        if (isAllowed) {
+        if (isAllowedContextCandidate(candidateDir, true)) {
           const weaveCandidate = path.join(candidateDir, 'weave.md');
-          if (fs.existsSync(weaveCandidate)) {
+          if (fs.existsSync(weaveCandidate) && fs.statSync(weaveCandidate).isFile()) {
             return vscode.Uri.file(weaveCandidate);
           }
         }
@@ -638,7 +691,7 @@ class WeaveCustomEditorProvider {
       if (msg.type === 'ready' || msg.type === 'requestPipeline') {
         if (typeof msg.contextDir === 'string' && msg.contextDir.trim()) {
           const candidate = path.resolve(msg.contextDir.trim());
-          if (mods.isPathWithinRoot(candidate, workspaceRoot, true) && fs.existsSync(candidate)) {
+          if (isAllowedContextCandidate(candidate, true)) {
             currentContextDir = candidate.replace(/\\/g, '/');
             this._activeTargetUri = resolveTargetWeaveUri(currentContextDir);
           }
@@ -650,10 +703,7 @@ class WeaveCustomEditorProvider {
       if (msg.type === 'selectContext') {
         if (typeof msg.contextDir !== 'string' || !msg.contextDir.trim()) return;
         const candidate = path.resolve(msg.contextDir.trim());
-        const allowed =
-          mods.isPathWithinRoot(candidate, workspaceRoot, false) ||
-          (effectiveInitialWs && mods.isPathWithinRoot(candidate, effectiveInitialWs, false));
-        if (!allowed || !fs.existsSync(candidate)) {
+        if (!isAllowedContextCandidate(candidate, false)) {
           return;
         }
         currentContextDir = candidate.replace(/\\/g, '/');
@@ -706,9 +756,9 @@ class WeaveCustomEditorProvider {
 
       registerWatcher(workspaceRoot, '**/weave.md');
       registerWatcher(workspaceRoot, '{runs,output}/**');
-      if (effectiveInitialWs && path.resolve(effectiveInitialWs) !== path.resolve(workspaceRoot)) {
-        registerWatcher(effectiveInitialWs, '**/weave.md');
-        registerWatcher(effectiveInitialWs, '{runs,output}/**');
+      for (const extRoot of initialExternalRoots) {
+        registerWatcher(extRoot, '**/weave.md');
+        registerWatcher(extRoot, '{runs,output}/**');
       }
     }
 

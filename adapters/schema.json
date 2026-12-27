@@ -117,6 +117,10 @@
     },
     "uiTrackerLink": {
       "type": ["string", "null"]
+    },
+    "supportsNestedSubagents": {
+      "type": "boolean",
+      "description": "Whether custom subagents in this harness can spawn nested child subagents (defaults to true; false for single-level harnesses like Claude Code and Cursor)."
     }
   }
 }

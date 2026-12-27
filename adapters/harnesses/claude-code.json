@@ -22,5 +22,6 @@
   "revision": {
     "mode": "resume",
     "handleKey": "agentId"
-  }
+  },
+  "supportsNestedSubagents": false
 }

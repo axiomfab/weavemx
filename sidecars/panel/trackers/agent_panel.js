@@ -94,7 +94,12 @@
       };
     }
     if (fm?.progress) return { isHtml: false, value: `${fm.progress} Verified` };
-    if (fm?.total_acts != null && fm?.total_segments != null) return { isHtml: false, value: `${fm.total_acts} Acts • ${fm.total_segments} Segments` };
+    if (fm?.total_acts != null && fm?.total_segments != null) {
+      return {
+        isHtml: true,
+        value: `<span class="weave-plain-chip inline-flex items-center gap-1.5 truncate whitespace-nowrap" title="${escapeHtml(`${fm.total_acts} Acts / ${fm.total_segments} Segments`)}">${escapeHtml(String(fm.total_acts))} Acts<span class="weave-sep-dot" aria-hidden="true"></span>${escapeHtml(String(fm.total_segments))} Segments</span>`
+      };
+    }
     return fm?.words != null ? { isHtml: false, value: `${fm.words} words` } : { isHtml: false, value: '' };
   }
   function getAgentValueChip(fm, cardId = '', isDeliverableActive = false, outputItems = null) {

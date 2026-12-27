@@ -716,10 +716,16 @@ test('CLI Entrypoint Symlink/Argv Hardening, Cross-Platform Packaging & Bounded 
   const { parseBuildVsixCliArgs } = await import('../scripts/build_vsix.mjs');
   const { weaveInit, weaveVerify, weaveRead } = await import('../src/status_manager.mjs');
 
-  // 1. package.json quotes test glob for Windows cmd.exe and declares engines.node; src/mcp_server.mjs starts with shebang
+  const { discoverTestFiles } = await import('../scripts/run-tests.mjs');
+
+  // 1. package.json runs shell-free Node 18/20/22+ scripts/run-tests.mjs and declares engines.node; src/mcp_server.mjs starts with shebang
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.scripts.test, 'node --test "tests/*.mjs"');
+  assert.equal(pkg.scripts.test, 'node scripts/run-tests.mjs');
   assert.equal(pkg.engines?.node, '>=18.19.0');
+  const discoveredSuites = discoverTestFiles();
+  assert.ok(discoveredSuites.length >= 20, 'discoverTestFiles must enumerate all tests/*.mjs suites');
+  assert.ok(discoveredSuites.every((p) => path.isAbsolute(p) && p.endsWith('.mjs') && fs.existsSync(p)));
+  assert.throws(() => discoverTestFiles(path.join(REPO_ROOT, 'nonexistent_tests_dir')), /CRITICAL: Tests directory not found/);
   const mcpHead = fs.readFileSync(path.join(REPO_ROOT, 'src', 'mcp_server.mjs'), 'utf8').split(/\r?\n/)[0];
   assert.equal(mcpHead, '#!/usr/bin/env node');
 

@@ -41,16 +41,32 @@
         } catch {
           // ignore webview state errors
         }
+      },
+      removeItem(key) {
+        if (typeof key !== 'string' || !key) return;
+        delete memoryState[key];
+        try {
+          if (typeof vscodeApi.getState === 'function' && typeof vscodeApi.setState === 'function') {
+            const prev = Object.assign({}, vscodeApi.getState() || {});
+            delete prev[key];
+            vscodeApi.setState(prev);
+          }
+        } catch {
+          // ignore webview state errors
+        }
       }
     };
 
+    const bootInitialTheme = boot.initialTheme === 'light' ? 'light' : 'dark';
     const storedTheme = storage.getItem('weavemx-ui-theme');
-    const defaultTheme = (storedTheme === 'light' || storedTheme === 'dark')
-      ? storedTheme
-      : (boot.initialTheme === 'light' ? 'light' : 'dark');
+    const hasStoredOverride = storedTheme === 'light' || storedTheme === 'dark';
+    const defaultTheme = hasStoredOverride ? storedTheme : bootInitialTheme;
     if (typeof document !== 'undefined' && document.documentElement) {
       if (typeof document.documentElement.setAttribute === 'function') {
         document.documentElement.setAttribute('data-theme', defaultTheme);
+        if (hasStoredOverride && storedTheme !== bootInitialTheme) {
+          document.documentElement.setAttribute('data-theme-override', storedTheme);
+        }
       }
       if (document.documentElement.style) {
         document.documentElement.style.colorScheme = defaultTheme;
@@ -58,6 +74,16 @@
     }
 
     function handleHostMessage(event) {
+      if (
+        event &&
+        event.source !== undefined &&
+        event.source !== null &&
+        typeof window !== 'undefined' &&
+        event.source !== window &&
+        event.source !== window.parent
+      ) {
+        return;
+      }
       const msg = event && event.data ? event.data : null;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'pipelineUpdate' && msg.payload && typeof msg.payload === 'object') {
@@ -70,8 +96,9 @@
         });
       } else if (msg.type === 'theme-change') {
         if (typeof window !== 'undefined' && window.HeaderBar && typeof window.HeaderBar.handleThemeMessage === 'function') {
-          window.HeaderBar.handleThemeMessage(event);
+          window.HeaderBar.handleThemeMessage(event, { storage });
         } else if (msg.theme === 'light' || msg.theme === 'dark') {
+          storage.removeItem('weavemx-ui-theme');
           if (typeof document !== 'undefined' && document.documentElement) {
             if (typeof document.documentElement.removeAttribute === 'function') {
               document.documentElement.removeAttribute('data-theme-override');

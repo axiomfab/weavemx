@@ -24,6 +24,10 @@
       }
       if (typeof window.addEventListener === 'function') {
         window.addEventListener('message', function(ev) {
+          if (window.HeaderBar && typeof window.HeaderBar.handleThemeMessage === 'function') {
+            return;
+          }
+          if (ev && ev.source && ev.source !== window && ev.source !== window.parent) return;
           const msg = ev && ev.data;
           if (!msg || typeof msg !== 'object') return;
           if (msg.type === 'theme-change') {
@@ -42,7 +46,7 @@
                   const val = msg.cssVariables[k];
                   if (/^--[a-z0-9-]+$/i.test(k) && val !== undefined && val !== null) {
                     const strVal = String(val).trim();
-                    if (strVal && !/[{};<>]|url\s*\(/i.test(strVal)) {
+                    if (strVal && !/[{};<>\\]|url\s*\(/i.test(strVal)) {
                       root.style.setProperty(k, strVal);
                     }
                   }
@@ -52,6 +56,16 @@
               if (typeof seedEl.remove === 'function') seedEl.remove();
             }
             if (next) {
+              try {
+                if (window.localStorage && typeof window.localStorage.removeItem === 'function') {
+                  window.localStorage.removeItem('weavemx-ui-theme');
+                }
+              } catch (err) {
+                // ignore storage errors
+              }
+              if (window.__WEAVEMX_HOST_THEME__ && typeof window.__WEAVEMX_HOST_THEME__ === 'object') {
+                window.__WEAVEMX_HOST_THEME__.mode = next;
+              }
               if (typeof root.removeAttribute === 'function') root.removeAttribute('data-theme-override');
               root.setAttribute('data-theme', next);
               if (root.dataset) root.dataset.theme = next;

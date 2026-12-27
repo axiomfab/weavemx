@@ -133,6 +133,34 @@
   }
 
   /**
+   * Clears any persisted manual theme override from storage when a live host theme-change arrives.
+   * @param {{removeItem?: (key: string) => void, setItem?: (key: string, val: string) => void}|null|undefined} [storage]
+   * @returns {void}
+   */
+  function clearStoredTheme(storage) {
+    let store = null;
+    if (storage !== undefined) {
+      store = storage;
+    } else if (typeof window !== 'undefined') {
+      try {
+        store = window.localStorage || null;
+      } catch {
+        store = null;
+      }
+    }
+    if (!store || typeof store !== 'object') return;
+    try {
+      if (typeof store.removeItem === 'function') {
+        store.removeItem(THEME_STORAGE_KEY);
+      } else if (typeof store.setItem === 'function') {
+        store.setItem(THEME_STORAGE_KEY, '');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  /**
    * Applies the given theme ('light' or 'dark') to the target root element (or document.documentElement).
    * @param {'light'|'dark'} theme - Theme identifier to apply.
    * @param {object|null|undefined} [rootEl] - Optional root element override (defaults to document.documentElement).
@@ -262,10 +290,21 @@
    * Handles incoming host postMessage events (e.g. `{ type: 'theme-change', theme: 'light'|'dark', cssVariables }`)
    * and updates document.documentElement.dataset.theme + mounted HeaderBar buttons without reload.
    * @param {object} event - MessageEvent-like object containing `data`.
-   * @param {{ rootEl?: object|null }} [options={}] - Optional target root override for testing.
+   * @param {{ rootEl?: object|null, storage?: object|null }} [options={}] - Optional target root / storage override.
    * @returns {'light'|'dark'|null} Applied theme when handled, or null when ignored.
    */
   function handleThemeMessage(event, options = {}) {
+    if (
+      event &&
+      typeof event === 'object' &&
+      event.source !== undefined &&
+      event.source !== null &&
+      typeof window !== 'undefined' &&
+      event.source !== window &&
+      event.source !== window.parent
+    ) {
+      return null;
+    }
     const msg = event && typeof event === 'object' ? event.data : null;
     if (!msg || typeof msg !== 'object' || msg.type !== 'theme-change') {
       return null;
@@ -301,7 +340,7 @@
         for (const [k, v] of Object.entries(msg.cssVariables)) {
           if (/^--[a-z0-9-]+$/i.test(k) && v !== undefined && v !== null) {
             const strVal = String(v).trim();
-            if (strVal && !/[{};<>]|url\s*\(/i.test(strVal)) {
+            if (strVal && !/[{};<>\\]|url\s*\(/i.test(strVal)) {
               target.style.setProperty(k, strVal);
             }
           }
@@ -321,6 +360,11 @@
 
     if (!nextTheme) return null;
 
+    clearStoredTheme(options ? options.storage : undefined);
+    if (typeof window !== 'undefined' && window.__WEAVEMX_HOST_THEME__ && typeof window.__WEAVEMX_HOST_THEME__ === 'object') {
+      window.__WEAVEMX_HOST_THEME__.mode = nextTheme;
+    }
+
     if (target && typeof target.removeAttribute === 'function') {
       target.removeAttribute('data-theme-override');
     }
@@ -328,7 +372,12 @@
 
     mountedContainers.forEach((c) => {
       const st = containerStates.get(c);
-      if (st) st.currentTheme = nextTheme;
+      if (st) {
+        st.currentTheme = nextTheme;
+        if (st.storage !== undefined) {
+          clearStoredTheme(st.storage);
+        }
+      }
       const btn = c && typeof c.querySelector === 'function' ? c.querySelector('#theme-toggle-btn') : null;
       syncThemeButtonState(btn, nextTheme);
     });

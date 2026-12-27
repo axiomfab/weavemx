@@ -1030,3 +1030,85 @@ test('WeaveCustomEditorProvider External Git Worktrees (Issue #70) - supports se
     fs.rmSync(unverifiedWs, { recursive: true, force: true });
   }
 });
+
+test('VS Code Live Theme Sync & Webview Bridge Override Attribute (Issue #80)', async () => {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'weavemx-vsce-theme-'));
+  try {
+    const runDir = path.join(tmpWs, 'runs', 'theme_run');
+    fs.mkdirSync(path.join(runDir, 'stage01_setup'), { recursive: true });
+    const weaveFile = path.join(runDir, 'weave.md');
+    fs.writeFileSync(weaveFile, '---\ntype: "orchestrator"\nstatus: "stage01_setup/in_progress"\n---\n', 'utf8');
+
+    const mockHost = createMockVscode(tmpWs);
+    const themeListeners = new Set();
+    let themeSubDisposed = false;
+    mockHost.vscodeApi.window.onDidChangeActiveColorTheme = (cb) => {
+      themeListeners.add(cb);
+      return {
+        dispose() {
+          themeSubDisposed = true;
+          themeListeners.delete(cb);
+        }
+      };
+    };
+
+    const provider = new viewerExt.WeaveCustomEditorProvider(
+      { extensionPath: EXT_DIR },
+      { vscodeApi: mockHost.vscodeApi, watcherDebounceMs: 0 }
+    );
+    const { panel, postedMessages, disposePanel } = createMockWebviewPanel();
+    await provider.resolveCustomTextEditor({ uri: mockHost.vscodeApi.Uri.file(weaveFile) }, panel);
+
+    assert.match(panel.webview.html, /base-uri 'none'; object-src 'none';/);
+    assert.equal(themeListeners.size, 1);
+
+    // Switching VS Code theme to Light (kind 1) and HighContrast (kind 3) posts live theme-change messages
+    for (const cb of themeListeners) cb({ kind: 1 });
+    assert.deepEqual(postedMessages[postedMessages.length - 1], { type: 'theme-change', theme: 'light' });
+
+    for (const cb of themeListeners) cb({ kind: 3 });
+    assert.deepEqual(postedMessages[postedMessages.length - 1], { type: 'theme-change', theme: 'dark' });
+
+    disposePanel();
+    assert.equal(themeSubDisposed, true);
+
+    // Webview bridge sets data-theme-override when stored manual theme differs from boot.initialTheme
+    const bridgeAttrs = {};
+    const mockDoc = {
+      documentElement: {
+        style: {},
+        dataset: {},
+        setAttribute(k, v) { bridgeAttrs[k] = String(v); },
+        removeAttribute(k) { delete bridgeAttrs[k]; }
+      }
+    };
+    const bridgeCtx = {
+      window: { addEventListener() {} },
+      document: mockDoc,
+      module: { exports: {} },
+      console
+    };
+    vm.createContext(bridgeCtx);
+    vm.runInContext(fs.readFileSync(path.join(EXT_DIR, 'webview_bridge.js'), 'utf8'), bridgeCtx);
+    let persistedState = { 'weavemx-ui-theme': 'light' };
+    const bridge = bridgeCtx.module.exports.createWeaveHostBridge({
+      vscodeApi: {
+        getState() { return persistedState; },
+        setState(next) { persistedState = next; },
+        postMessage() {}
+      },
+      bootConfig: { initialTheme: 'dark' },
+      windowObj: bridgeCtx.window
+    });
+    assert.equal(bridgeAttrs['data-theme'], 'light');
+    assert.equal(bridgeAttrs['data-theme-override'], 'light');
+
+    // Host theme-change clears both data-theme-override and stored manual theme
+    bridge._handleHostMessage({ data: { type: 'theme-change', theme: 'dark' } });
+    assert.equal(bridgeAttrs['data-theme'], 'dark');
+    assert.equal(bridgeAttrs['data-theme-override'], undefined);
+    assert.equal(bridge.storage.getItem('weavemx-ui-theme'), null);
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});

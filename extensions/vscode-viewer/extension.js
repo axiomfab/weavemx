@@ -411,7 +411,7 @@ function renderWebviewHtml(opts) {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} data: blob:; media-src ${cspSource} data: blob:; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; img-src ${cspSource} data: blob:; media-src ${cspSource} data: blob:; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
   <title>WeaveMX</title>
   <link rel="stylesheet" href="${tailwindCssUri}">
   <link rel="stylesheet" href="${panelStylesUri}">
@@ -640,10 +640,13 @@ class WeaveCustomEditorProvider {
       return document.uri;
     };
 
-    const colorKind = vscode.window?.activeColorTheme?.kind;
-    const lightKind = vscode.ColorThemeKind?.Light ?? 1;
-    const highContrastLightKind = vscode.ColorThemeKind?.HighContrastLight ?? 4;
-    const initialTheme = (colorKind === lightKind || colorKind === highContrastLightKind) ? 'light' : 'dark';
+    const resolveVscodeThemeMode = (colorTheme) => {
+      const kind = colorTheme?.kind;
+      const lightKind = vscode.ColorThemeKind?.Light ?? 1;
+      const highContrastLightKind = vscode.ColorThemeKind?.HighContrastLight ?? 4;
+      return (kind === lightKind || kind === highContrastLightKind) ? 'light' : 'dark';
+    };
+    const initialTheme = resolveVscodeThemeMode(vscode.window?.activeColorTheme);
 
     const initialPayload = computePayload(true);
     webviewPanel.webview.html = renderWebviewHtml({
@@ -730,6 +733,17 @@ class WeaveCustomEditorProvider {
     });
 
     const disposables = [msgSub];
+
+    if (vscode.window && typeof vscode.window.onDidChangeActiveColorTheme === 'function') {
+      const themeSub = vscode.window.onDidChangeActiveColorTheme((nextColorTheme) => {
+        if (disposed) return;
+        const nextTheme = resolveVscodeThemeMode(nextColorTheme);
+        void webviewPanel.webview.postMessage({ type: 'theme-change', theme: nextTheme });
+      });
+      if (themeSub && typeof themeSub.dispose === 'function') {
+        disposables.push(themeSub);
+      }
+    }
 
     if (typeof webviewPanel.onDidChangeViewState === 'function') {
       const viewStateSub = webviewPanel.onDidChangeViewState(() => {

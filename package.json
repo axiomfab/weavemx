@@ -10,7 +10,7 @@
   "scripts": {
     "build:adapters": "node scripts/build-adapters.mjs",
     "install:cursor": "node scripts/install-cursor.mjs",
-    "test": "node --test \"tests/*.mjs\"",
+    "test": "node scripts/run-tests.mjs",
     "build:vsix": "node scripts/build_vsix.mjs",
     "start": "node src/mcp_server.mjs"
   },

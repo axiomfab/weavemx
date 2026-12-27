@@ -209,26 +209,32 @@ function scanContextParentDir(targetDir, worktreeInfo = { isWorktree: false, wor
     });
 }
 
-export function getAllContextDirs(workspaceDir) {
-  if (!workspaceDir || typeof workspaceDir !== 'string') {
-    throw new Error('CRITICAL: Workspace directory is required and must be a string');
+function isExistingDirectory(dirPath) {
+  try {
+    return existsSync(dirPath) && statSync(dirPath).isDirectory();
+  } catch {
+    return false;
   }
+}
+
+function collectWorkspaceCandidateRoots(workspaceDir) {
   const normalizeRootKey = (p) => {
     const resolved = resolvePath(p);
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   };
   const mainWtInfo = detectWorktreeInfo(workspaceDir, null);
-  const candidateRoots = [{ root: workspaceDir, worktreeInfo: mainWtInfo }];
+  const candidateRoots = [{ root: workspaceDir, worktreeInfo: mainWtInfo, isExternal: false }];
   const seenRoots = new Set([normalizeRootKey(workspaceDir)]);
 
-  const addWorktreeCandidate = (wtPath, fallbackName) => {
-    if (!wtPath || !existsSync(wtPath)) return;
+  const addWorktreeCandidate = (wtPath, fallbackName, isExternal = false) => {
+    if (!wtPath || !isExistingDirectory(wtPath)) return;
     const key = normalizeRootKey(wtPath);
     if (seenRoots.has(key)) return;
     seenRoots.add(key);
     candidateRoots.push({
-      root: wtPath,
-      worktreeInfo: detectWorktreeInfo(wtPath, fallbackName)
+      root: resolvePath(wtPath),
+      worktreeInfo: detectWorktreeInfo(wtPath, fallbackName),
+      isExternal
     });
   };
 
@@ -239,7 +245,7 @@ export function getAllContextDirs(workspaceDir) {
       for (const wt of readdirSync(worktreesRoot, { withFileTypes: true })) {
         const wtCandidate = join(worktreesRoot, wt.name);
         if (isDirOrLinkedDir(worktreesRoot, wt) && isPathWithinRoot(wtCandidate, workspaceDir, false)) {
-          addWorktreeCandidate(wtCandidate, wt.name);
+          addWorktreeCandidate(wtCandidate, wt.name, false);
         }
       }
     } catch {
@@ -266,12 +272,31 @@ export function getAllContextDirs(workspaceDir) {
         if (!backMatch || !backMatch[1]) continue;
         const resolvedBackDir = resolvePath(wtRoot, backMatch[1].trim());
         if (!isPathWithinRoot(resolvedBackDir, gitWorktreesMeta, false)) continue;
-        addWorktreeCandidate(wtRoot, wtMeta.name);
+        const isExt = !isPathWithinRoot(wtRoot, workspaceDir, true);
+        addWorktreeCandidate(wtRoot, wtMeta.name, isExt);
       }
     } catch {
       // ignore unreadable .git/worktrees metadata
     }
   }
+
+  return candidateRoots;
+}
+
+export function getVerifiedWorktreeRoots(workspaceDir) {
+  if (!workspaceDir || typeof workspaceDir !== 'string') {
+    throw new Error('CRITICAL: Workspace directory is required and must be a string');
+  }
+  return collectWorkspaceCandidateRoots(workspaceDir)
+    .slice(1)
+    .map((entry) => entry.root);
+}
+
+export function getAllContextDirs(workspaceDir) {
+  if (!workspaceDir || typeof workspaceDir !== 'string') {
+    throw new Error('CRITICAL: Workspace directory is required and must be a string');
+  }
+  const candidateRoots = collectWorkspaceCandidateRoots(workspaceDir);
 
   const seenKeys = new Set();
   const entries = [];
@@ -302,6 +327,60 @@ export function getActiveContextDir(workspaceDir) {
 }
 
 export const getActiveShowDir = getActiveContextDir;
+
+export function resolveRequestedContextDir(workspaceDir, data, preloadedContexts = null) {
+  if (!workspaceDir || typeof workspaceDir !== 'string') {
+    throw new Error('CRITICAL: Workspace directory is required and must be a string');
+  }
+  const wsResolved = resolvePath(workspaceDir);
+  let cachedContexts = Array.isArray(preloadedContexts) ? preloadedContexts : null;
+  let cachedWtRoots = null;
+
+  const getContexts = () => {
+    if (!cachedContexts) cachedContexts = getAllContextDirs(wsResolved);
+    return cachedContexts;
+  };
+  const getWtRoots = () => {
+    if (!cachedWtRoots) cachedWtRoots = getVerifiedWorktreeRoots(wsResolved);
+    return cachedWtRoots;
+  };
+  const isAuthorizedContextCandidate = (candidatePath) => {
+    if (!isExistingDirectory(candidatePath)) return false;
+    if (isPathWithinRoot(candidatePath, wsResolved, false)) return true;
+    if (getWtRoots().some((wtRoot) => isPathWithinRoot(candidatePath, wtRoot, false))) return true;
+    return getContexts().some((item) => item?.path && resolvePath(item.path) === candidatePath);
+  };
+
+  for (const rawKey of ['contextDir', 'showDir']) {
+    const rawVal = data && typeof data[rawKey] === 'string' ? data[rawKey].trim() : '';
+    if (!rawVal) continue;
+    const candidate = resolvePath(wsResolved, rawVal);
+    if (isAuthorizedContextCandidate(candidate)) {
+      return candidate;
+    }
+  }
+
+  if (data && (data.contextId || data.showId)) {
+    const id = String(data.contextId || data.showId);
+    const runsRoot = join(wsResolved, 'runs');
+    const runsCandidate = join(runsRoot, id);
+    if (isPathWithinRoot(runsCandidate, runsRoot, false) && isExistingDirectory(runsCandidate)) {
+      return runsCandidate;
+    }
+    const outputRoot = join(wsResolved, 'output');
+    const outputCandidate = join(outputRoot, id);
+    if (isPathWithinRoot(outputCandidate, outputRoot, false) && isExistingDirectory(outputCandidate)) {
+      return outputCandidate;
+    }
+    const found = getContexts().find((s) => s.id === id);
+    if (found && found.path && isExistingDirectory(found.path)) {
+      return found.path;
+    }
+  }
+
+  const contexts = getContexts();
+  return contexts.length > 0 ? contexts[0].path : null;
+}
 
 function isSafeFileWithinShow(filePath, showDir, rejectDirectSymlink = false) {
   try {

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import { buildSidecarIndexHtml, resolveHostTheme } from './lib/host_theme.mjs';
 import { getMediaMimeType, isPathWithinRoot, readMediaSlice, resolveSafeMediaPath } from './lib/input_verifier.mjs';
-import { evaluatePipelineStages, getActiveShowDir, getAllShowDirs, resolveEffectiveWorkspace, resolveSafeWorkspaceRoot } from './lib/pipeline.mjs';
+import { evaluatePipelineStages, getAllShowDirs, resolveEffectiveWorkspace, resolveRequestedContextDir, resolveSafeWorkspaceRoot } from './lib/pipeline.mjs';
 import { executeStatusUpdate, readStageAgents, readAllStagesAgents } from './lib/status_tool.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -30,25 +30,8 @@ function resolveWorkspace(data) {
   return resolveSafeWorkspaceRoot(DEFAULT_WORKSPACE, data?.workspaceUri);
 }
 
-function resolveContextDir(ws, data) {
-  if (data && typeof data.contextDir === 'string' && isPathWithinRoot(data.contextDir, ws, false) && existsSync(data.contextDir)) {
-    return data.contextDir;
-  }
-  if (data && typeof data.showDir === 'string' && isPathWithinRoot(data.showDir, ws, false) && existsSync(data.showDir)) {
-    return data.showDir;
-  }
-  if (data && (data.contextId || data.showId)) {
-    const id = String(data.contextId || data.showId);
-    const runsRoot = join(ws, 'runs');
-    const runsCandidate = join(runsRoot, id);
-    if (isPathWithinRoot(runsCandidate, runsRoot, false) && existsSync(runsCandidate)) return runsCandidate;
-    const outputRoot = join(ws, 'output');
-    const outputCandidate = join(outputRoot, id);
-    if (isPathWithinRoot(outputCandidate, outputRoot, false) && existsSync(outputCandidate)) return outputCandidate;
-    const found = getAllShowDirs(ws).find(s => s.id === id);
-    if (found) return found.path;
-  }
-  return getActiveShowDir(ws);
+function resolveContextDir(ws, data, preloadedShows = null) {
+  return resolveRequestedContextDir(ws, data, preloadedShows);
 }
 
 const resolveShowDir = resolveContextDir;
@@ -57,7 +40,7 @@ const resolveShowDir = resolveContextDir;
 app.api('/api/pipeline', (data) => {
   const ws = resolveWorkspace(data);
   const availableShows = getAllShowDirs(ws);
-  const showDir = resolveContextDir(ws, data);
+  const showDir = resolveContextDir(ws, data, availableShows);
 
   if (!showDir) {
     return {

@@ -32,4 +32,11 @@ test('parseWeaveStatus - Failure Path 2: unknown state, missing state after stag
   // Single-digit stage is not a canonical stage segment, so 'stage1_setup' is treated as an (invalid) state
   assert.throws(() => parseWeaveStatus('stage1_setup/in_progress'), { message: /CRITICAL: Invalid status state/ });
   assert.equal(STAGE_DIR_REGEX.test('stage1_setup'), false);
+
+  // Issue #74: Reject internal/leading/trailing whitespace in STAGE_DIR_REGEX and parseWeaveStatus
+  assert.equal(STAGE_DIR_REGEX.test('stage01_setup '), false);
+  assert.equal(STAGE_DIR_REGEX.test('stage01_my setup'), false);
+  assert.throws(() => parseWeaveStatus('stage01_setup /in_progress'), /Status must not contain whitespace/);
+  assert.throws(() => parseWeaveStatus('in_progress/step 1'), /Status must not contain whitespace/);
+  assert.throws(() => parseWeaveStatus(' completed '), /Status must not contain whitespace/);
 });

@@ -680,12 +680,23 @@ export function weaveVerify(targetDir, expectedId = null) {
   }
 
   if (expectedId !== null && expectedId !== undefined) {
-    const normalizedExpected = expectedId.replace(/\\/g, '/');
+    const trimmedExpected = expectedId.trim();
+    const normalizedExpected = trimmedExpected.replace(/\\/g, '/').replace(/\.md$/i, '');
     const normalizedDir = resolvedDir.replace(/\\/g, '/');
+    const instrNorm = frontmatter.instructions_file
+      ? String(frontmatter.instructions_file).trim().replace(/\\/g, '/')
+      : '';
+    const instrStem = instrNorm ? path.posix.basename(instrNorm, '.md') : '';
+    const instrBase = instrNorm ? path.posix.basename(instrNorm) : '';
     const matches = agentId === normalizedExpected ||
-      dirBasename === expectedId ||
+      dirBasename === trimmedExpected ||
       normalizedDir.endsWith(`/${normalizedExpected}`) ||
-      (frontmatter.instructions_file && String(frontmatter.instructions_file).includes(expectedId));
+      (instrStem !== '' && (
+        instrStem === normalizedExpected ||
+        instrBase === trimmedExpected ||
+        instrNorm === trimmedExpected ||
+        instrStem.endsWith(`_${normalizedExpected}`)
+      ));
 
     if (!matches) {
       throw new Error(`CRITICAL: Identity mismatch. Expected '${expectedId}', but working directory is '${agentId}'.`);
@@ -693,6 +704,7 @@ export function weaveVerify(targetDir, expectedId = null) {
   }
 
   const rawInputs = Array.isArray(frontmatter.inputs) ? frontmatter.inputs : [];
+  /** @type {Record<string, string | string[]>} */
   const resolvedInputs = {};
   const pendingInputs = [];
 
@@ -700,9 +712,18 @@ export function weaveVerify(targetDir, expectedId = null) {
     try {
       const resolved = resolveInputEntry(resolvedDir, inputEntry);
       const key = resolved.name || resolved.pattern;
-      resolvedInputs[key] = resolved.matches.length === 1 ? resolved.matches[0] : resolved.matches;
-    } catch {
-      pendingInputs.push(inputEntry);
+      Object.defineProperty(resolvedInputs, key, {
+        value: resolved.matches.length === 1 ? resolved.matches[0] : resolved.matches,
+        writable: true,
+        enumerable: true,
+        configurable: true
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Input file does not exist on disk:')) {
+        pendingInputs.push(inputEntry);
+      } else {
+        throw err;
+      }
     }
   }
 

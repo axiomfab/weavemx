@@ -25,7 +25,7 @@ export const PROVISIONED_STATES = Object.freeze([
 ]);
 
 /** Canonical stage directory / stage segment pattern (`stage01_setup`). Capture groups: 1 = number, 2 = slug. */
-export const STAGE_DIR_REGEX = /^stage(\d{2})_(.+)$/i;
+export const STAGE_DIR_REGEX = /^stage(\d{2})_([^\s/\\]+)$/i;
 
 /**
  * @typedef {Object} ParsedWeaveStatus
@@ -49,6 +49,9 @@ export function parseWeaveStatus(status) {
   const segments = status.split('/');
   if (segments.some(seg => seg.trim() === '')) {
     throw new Error(`CRITICAL: Invalid status state '${status}'. Status segments must be non-empty (expected '[<stage>/]<state>[/<detail>]').`);
+  }
+  if (/\s/.test(status)) {
+    throw new Error(`CRITICAL: Invalid status state '${status}'. Status must not contain whitespace.`);
   }
 
   let stage = null;

@@ -164,6 +164,13 @@ export function resolveSafeMediaPath(rawPath, workspaceRoot, contextDir = null) 
     throw err;
   };
 
+  const isLexicallyWithinWs = (candPath) => {
+    const normWs = process.platform === 'win32' ? wsResolved.toLowerCase() : wsResolved;
+    const normCand = process.platform === 'win32' ? path.resolve(candPath).toLowerCase() : path.resolve(candPath);
+    const rel = path.relative(normWs, normCand);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  };
+
   if (path.isAbsolute(trimmed)) {
     if (!isPathWithinRoot(trimmed, wsResolved, false)) {
       rejectForbidden();
@@ -172,11 +179,19 @@ export function resolveSafeMediaPath(rawPath, workspaceRoot, contextDir = null) 
     return (fs.existsSync(resolvedAbs) && fs.statSync(resolvedAbs).isFile()) ? resolvedAbs : null;
   }
 
+  const primaryAnchor = safeContextDir || wsResolved;
+  if (!isPathWithinRoot(path.resolve(primaryAnchor, trimmed), wsResolved, false)) {
+    rejectForbidden();
+  }
+
   const candidateBases = [safeContextDir, wsResolved].filter(Boolean);
   for (const base of candidateBases) {
     const cand = path.resolve(base, trimmed);
     if (!isPathWithinRoot(cand, wsResolved, false)) {
-      rejectForbidden();
+      if (isLexicallyWithinWs(cand)) {
+        rejectForbidden();
+      }
+      continue;
     }
     if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
       return cand;
@@ -187,11 +202,18 @@ export function resolveSafeMediaPath(rawPath, workspaceRoot, contextDir = null) 
     const findInDir = (dir, depth = 0) => {
       if (depth > 5) return null;
       const direct = path.resolve(dir, trimmed);
-      if (!isPathWithinRoot(direct, wsResolved, false)) {
+      if (isPathWithinRoot(direct, wsResolved, false)) {
+        if (fs.existsSync(direct) && fs.statSync(direct).isFile()) return direct;
+      } else if (isLexicallyWithinWs(direct)) {
         rejectForbidden();
       }
-      if (fs.existsSync(direct) && fs.statSync(direct).isFile()) return direct;
-      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return null;
+      }
+      for (const ent of entries) {
         if (ent.isDirectory()) {
           const subDir = path.join(dir, ent.name);
           if (!isPathWithinRoot(subDir, wsResolved, false)) continue;
@@ -369,13 +391,31 @@ export function resolveAgentOutputs(dir, rawOutputs, workspaceRoot, showDir, sta
     : { contextDir: null, workspaceRoot: null };
   const effectiveWs = workspaceRoot ? path.resolve(workspaceRoot) : inferredRoots.workspaceRoot;
 
-  const showFullPath = (showDir && effectiveWs)
-    ? ((path.isAbsolute(showDir) && fs.existsSync(showDir))
-        ? path.resolve(showDir)
-        : (fs.existsSync(path.join(effectiveWs, 'runs', showDir))
-            ? path.join(effectiveWs, 'runs', showDir)
-            : path.join(effectiveWs, 'output', showDir)))
-    : inferredRoots.contextDir;
+  let showFullPath = inferredRoots.contextDir;
+  if (showDir && effectiveWs) {
+    if (path.isAbsolute(showDir) && fs.existsSync(showDir)) {
+      showFullPath = path.resolve(showDir);
+    } else if (fs.existsSync(path.join(effectiveWs, 'runs', showDir))) {
+      showFullPath = path.join(effectiveWs, 'runs', showDir);
+    } else if (fs.existsSync(path.join(effectiveWs, 'output', showDir))) {
+      showFullPath = path.join(effectiveWs, 'output', showDir);
+    } else if (!inferredRoots.contextDir) {
+      showFullPath = path.join(effectiveWs, 'output', showDir);
+    }
+  }
+
+  const subRoots = {
+    agentDir: resolvedAgentDir,
+    contextDir: showFullPath || inferredRoots.contextDir,
+    workspaceRoot: effectiveWs || inferredRoots.workspaceRoot
+  };
+  const trySubstitute = (rawStr) => {
+    try {
+      return substitutePathVariables(rawStr, subRoots);
+    } catch {
+      return rawStr;
+    }
+  };
 
   const allowedRoots = [effectiveWs, showFullPath, inferredRoots.contextDir, resolvedAgentDir].filter(Boolean);
   const isAllowedOutput = (candidatePath) => allowedRoots.some(root => isPathWithinRoot(candidatePath, root, false));
@@ -389,24 +429,34 @@ export function resolveAgentOutputs(dir, rawOutputs, workspaceRoot, showDir, sta
   const outputItems = [];
   for (const rawPat of patterns) {
     const parsedOut = parseInputEntry(rawPat);
-    const pat = parsedOut.name || parsedOut.rawPath;
-    if (pat.includes('*')) {
+    const displayLabel = parsedOut.name || path.basename(parsedOut.rawPath) || parsedOut.rawPath;
+    const rawPrimary = parsedOut.name || parsedOut.rawPath;
+    const subPrimary = trySubstitute(rawPrimary);
+    const subFallback = parsedOut.name !== null ? trySubstitute(parsedOut.rawPath) : null;
+
+    if (subPrimary.includes('*') || (subFallback && subFallback.includes('*'))) {
       let matchedFiles = [];
       let matchedRoot = resolvedAgentDir;
-      for (const root of candidateRoots) {
-        const matches = expandPathPattern(root, pat).filter(f => {
-          if (!isAllowedOutput(f)) return false;
-          try { return fs.statSync(f).isFile(); } catch { return false; }
-        });
-        if (matches.length > 0) {
-          matchedFiles = matches;
-          matchedRoot = root;
-          break;
+      const wildcardCandidates = [subPrimary, subFallback].filter((p) => p && p.includes('*'));
+      for (const globPat of wildcardCandidates) {
+        for (const root of candidateRoots) {
+          const matches = expandPathPattern(root, globPat).filter(f => {
+            if (!isAllowedOutput(f) || path.basename(f).toLowerCase() === 'weave.md') return false;
+            try { return fs.statSync(f).isFile(); } catch { return false; }
+          });
+          if (matches.length > 0) {
+            matchedFiles = matches;
+            matchedRoot = path.isAbsolute(globPat) ? (showFullPath || resolvedAgentDir) : root;
+            break;
+          }
         }
+        if (matchedFiles.length > 0) break;
       }
       if (matchedFiles.length > 0) {
         for (const fPath of matchedFiles) {
-          const relName = path.relative(matchedRoot, fPath).replace(/\\/g, '/');
+          const relName = isPathWithinRoot(fPath, matchedRoot, false)
+            ? path.relative(matchedRoot, fPath).replace(/\\/g, '/')
+            : path.basename(fPath);
           const content = readSingleOutputFile(fPath, relName);
           const exists = content !== null;
           let mtimeMs = null;
@@ -423,29 +473,40 @@ export function resolveAgentOutputs(dir, rawOutputs, workspaceRoot, showDir, sta
           });
         }
       } else {
-        outputItems.push({ name: pat, content: null, exists: false, mediaType: getMediaType(pat), filePath: null, mtimeMs: null });
+        outputItems.push({ name: rawPrimary, content: null, exists: false, mediaType: getMediaType(rawPrimary), filePath: null, mtimeMs: null });
       }
     } else {
       let foundContent = null;
       let foundPath = null;
       let foundMtimeMs = null;
-      for (const root of candidateRoots) {
-        const cand = path.isAbsolute(pat) ? path.resolve(pat) : path.resolve(root, pat);
-        if (!isAllowedOutput(cand)) continue;
-        if (fs.existsSync(cand)) {
-          foundContent = readSingleOutputFile(cand, pat);
-          if (foundContent !== null) {
-            foundPath = cand.replace(/\\/g, '/');
-            try { foundMtimeMs = fs.statSync(cand).mtimeMs; } catch { foundMtimeMs = null; }
-            break;
+      const probePatterns = [subPrimary];
+      if (subFallback) {
+        const isDirTarget = subFallback.endsWith('/') || subFallback.endsWith('\\');
+        probePatterns.push(isDirTarget ? path.join(subFallback, path.basename(subPrimary)) : subFallback);
+      }
+      const itemName = parsedOut.name !== null ? parsedOut.name : (rawPrimary.includes('${') || rawPrimary.includes('$') ? displayLabel : rawPrimary);
+
+      for (const probePat of probePatterns) {
+        for (const root of candidateRoots) {
+          const cand = path.isAbsolute(probePat) ? path.resolve(probePat) : path.resolve(root, probePat);
+          if (!isAllowedOutput(cand) || path.basename(cand).toLowerCase() === 'weave.md') continue;
+          if (fs.existsSync(cand)) {
+            foundContent = readSingleOutputFile(cand, itemName);
+            if (foundContent !== null) {
+              foundPath = cand.replace(/\\/g, '/');
+              try { foundMtimeMs = fs.statSync(cand).mtimeMs; } catch { foundMtimeMs = null; }
+              break;
+            }
           }
         }
+        if (foundContent !== null) break;
       }
+      const mediaProbe = foundPath || subFallback || subPrimary;
       outputItems.push({
-        name: pat,
+        name: itemName,
         content: foundContent,
         exists: foundContent !== null,
-        mediaType: getMediaType(pat),
+        mediaType: getMediaType(mediaProbe),
         filePath: foundPath,
         mtimeMs: foundMtimeMs
       });

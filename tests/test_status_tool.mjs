@@ -257,3 +257,47 @@ test('Happy Path (Issue #48): readStageAgents preserves both flat act_1_writer a
   assert.equal(agentValues.length, 2, 'Both flat and nested agents must remain indexed without collision');
 });
 
+test('Dual runs/output Show Updates, Metadata Validation & Symlink Cycle Protection (Issue #78)', () => {
+  const tmpWs = fs.mkdtempSync(path.join(workspaceRoot, 'tmp_issue78_st_'));
+  try {
+    // Workspace has BOTH runs/ and an existing legacy output/legacy_show
+    fs.mkdirSync(path.join(tmpWs, 'runs', 'modern_show'), { recursive: true });
+    const legacyShowDir = path.join(tmpWs, 'output', 'legacy_show');
+    fs.mkdirSync(legacyShowDir, { recursive: true });
+
+    const upd = executeStatusUpdate(
+      {
+        show: 'legacy_show',
+        stage: 'stage01_setup',
+        agent: 'writer',
+        status: 'completed',
+        metadata: { tags: ['a', 'b'], count: 2 }
+      },
+      tmpWs
+    );
+    assert.equal(upd.filePath.startsWith(legacyShowDir), true, 'Existing output/<show> must be updated in output/, not duplicated in runs/');
+
+    // Reject whitespace-only status and nested object metadata values
+    assert.throws(
+      () => executeStatusUpdate({ show: 'legacy_show', stage: 'stage01_setup', agent: 'writer', status: '   ' }, tmpWs),
+      /CRITICAL: status must be a non-empty string/
+    );
+    assert.throws(
+      () => executeStatusUpdate({ show: 'legacy_show', stage: 'stage01_setup', agent: 'writer', metadata: { nested: { bad: 1 } } }, tmpWs),
+      /CRITICAL: Invalid metadata value for key 'nested'/
+    );
+
+    // Self-referential directory symlink inside agents/ terminates cleanly without infinite recursion
+    const agentsRoot = path.join(legacyShowDir, 'stage01_setup', 'agents');
+    const groupDir = path.join(agentsRoot, 'cluster_a');
+    fs.mkdirSync(groupDir, { recursive: true });
+    fs.symlinkSync(agentsRoot, path.join(groupDir, 'loop_back'), 'dir');
+
+    const scanned = readAllStagesAgents('legacy_show', tmpWs);
+    assert.equal(scanned.length, 1);
+    assert.ok(scanned[0].agents.writer);
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+

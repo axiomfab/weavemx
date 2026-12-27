@@ -540,6 +540,68 @@ export function evaluatePipelineStages(showDir) {
 
   subDirs.sort((a, b) => a.num - b.num);
 
+  const isInactiveBaseState = (rawStatusStr) => {
+    const base = String(rawStatusStr || '').trim().toLowerCase().split('/')[0];
+    return !base || base === 'initialized' || base === 'not_started' || base === 'pending';
+  };
+
+  const hasStartedAgentsActivity = (agentsRoot, depth = 0) => {
+    if (depth > 6 || !existsSync(agentsRoot)) return false;
+    let ents;
+    try {
+      ents = readdirSync(agentsRoot, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const ent of ents) {
+      const full = join(agentsRoot, ent.name);
+      if (ent.isFile()) {
+        if (ent.name === 'weave.md' || ent.name === 'status.md') {
+          if (isSafeFileWithinShow(full, showDir, true)) {
+            const { frontmatter } = parseFrontmatter(readFileSync(full, 'utf8'));
+            if (frontmatter && typeof frontmatter.status === 'string' && !isInactiveBaseState(frontmatter.status)) {
+              return true;
+            }
+          }
+        } else {
+          return true;
+        }
+      } else if (ent.isDirectory()) {
+        if (hasStartedAgentsActivity(full, depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+
+  const stageHasStartedActivity = (stagePath) => {
+    let entries;
+    try {
+      entries = readdirSync(stagePath, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const ent of entries) {
+      if (ent.isFile() && ent.name.endsWith('.md')) {
+        if (ent.name === 'weave.md' || ent.name === 'status.md') {
+          const full = join(stagePath, ent.name);
+          if (isSafeFileWithinShow(full, showDir, true)) {
+            const { frontmatter } = parseFrontmatter(readFileSync(full, 'utf8'));
+            if (frontmatter && typeof frontmatter.status === 'string' && !isInactiveBaseState(frontmatter.status)) {
+              return true;
+            }
+          }
+        } else {
+          return true;
+        }
+      } else if (ent.isDirectory() && ent.name === 'agents') {
+        if (hasStartedAgentsActivity(join(stagePath, 'agents'), 0)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const orchState = parseOrchestratorState(showDir);
   let effectiveStageNum = orchState ? orchState.stageNum : null;
   // When no stage is named (bare state, stageless-style status, or a non-stage detail such as a stray
@@ -549,10 +611,7 @@ export function evaluatePipelineStages(showDir) {
   if (isActiveWithoutStage && subDirs.length > 0) {
     let inferredStageNum = subDirs[0].num;
     for (const d of subDirs) {
-      const dPath = join(showDir, d.dirName);
-      const entries = readdirSync(dPath, { withFileTypes: true });
-      const hasActivity = entries.some(ent => (ent.isDirectory() && ent.name === 'agents') || (ent.isFile() && ent.name.endsWith('.md')));
-      if (hasActivity) {
+      if (stageHasStartedActivity(join(showDir, d.dirName))) {
         inferredStageNum = d.num;
       }
     }
@@ -614,21 +673,34 @@ export function evaluatePipelineStages(showDir) {
     } else {
       // Heuristic fallback when orchestrator weave file is absent
       let isAwaitingStageReview = false;
+      let isStageBlocked = false;
+      let isStageInProgress = false;
+      let hasExplicitStageStatus = false;
       for (const statusName of ['weave.md', 'status.md']) {
         const stageStatusPath = join(stagePath, statusName);
         if (isSafeFileWithinShow(stageStatusPath, showDir, true)) {
           const text = readFileSync(stageStatusPath, 'utf8');
-          const sm = text.match(/status:\s*"?([^"\r\n]+)"?/i);
-          if (sm) {
-            const stageRaw = sm[1].trim().toLowerCase();
+          const { frontmatter } = parseFrontmatter(text);
+          let stageRaw = '';
+          if (frontmatter && typeof frontmatter.status === 'string') {
+            stageRaw = frontmatter.status.trim().toLowerCase();
+          } else if (!frontmatter || Object.keys(frontmatter).length === 0) {
+            const sm = text.replace(/^\uFEFF/, '').match(/^\s*status:\s*"?([^"\r\n]+)"?/im);
+            if (sm) stageRaw = sm[1].trim().toLowerCase();
+          }
+          if (stageRaw) {
+            hasExplicitStageStatus = true;
             const [stageBase] = stageRaw.split('/');
             if (stageBase === 'completed' || stageRaw === 'done') isCompleted = true;
             else if (stageBase === 'awaiting_review' || stageBase === 'awaiting_user_review') isAwaitingStageReview = true;
+            else if (stageBase === 'blocked' || stageBase === 'error' || stageBase === 'failed') isStageBlocked = true;
+            else if (stageBase === 'in_progress' || stageBase === 'running' || stageBase === 'revising' || stageBase === 'waiting') isStageInProgress = true;
+            break;
           }
         }
       }
 
-      if (!isCompleted && !isAwaitingStageReview) {
+      if (!hasExplicitStageStatus && !isCompleted && !isAwaitingStageReview) {
         const filesInStage = readdirSync(stagePath, { withFileTypes: true })
           .filter(f => f.isFile() && f.name.endsWith('.md') && f.name !== 'weave.md' && f.name !== 'status.md');
         if (filesInStage.length > 0) isCompleted = true;
@@ -642,7 +714,12 @@ export function evaluatePipelineStages(showDir) {
         tag = `STAGE ${s.num}: AWAITING REVIEW`;
         if (!activeStageNum) activeStageNum = s.num;
         previousCompleted = false;
-      } else if (previousCompleted) {
+      } else if (isStageBlocked) {
+        status = 'blocked';
+        tag = `STAGE ${s.num}: BLOCKED`;
+        if (!activeStageNum) activeStageNum = s.num;
+        previousCompleted = false;
+      } else if (isStageInProgress || previousCompleted) {
         status = 'in_progress';
         tag = `STAGE ${s.num}: IN PROGRESS`;
         if (!activeStageNum) activeStageNum = s.num;

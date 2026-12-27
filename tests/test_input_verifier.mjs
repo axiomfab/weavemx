@@ -9,7 +9,7 @@ const __dirname = path.dirname(__filename);
 const workspaceRoot = path.resolve(__dirname, '..');
 
 const inputVerifierPath = path.resolve(__dirname, '..', 'sidecars', 'panel', 'lib', 'input_verifier.mjs');
-const { checkAgentInputs, getMediaType, getMediaMimeType, resolveAgentOutputs, resolveSafeMediaPath } = await import(`file://${inputVerifierPath.replace(/\\/g, '/')}`);
+const { checkAgentInputs, getMediaType, getMediaMimeType, resolveAgentOutputs, resolveSafeMediaPath, readMediaSlice, MAX_TEXT_OUTPUT_PREVIEW_BYTES } = await import(`file://${inputVerifierPath.replace(/\\/g, '/')}`);
 const pipelinePath = path.resolve(__dirname, '..', 'sidecars', 'panel', 'lib', 'pipeline.mjs');
 const { resolveEffectiveWorkspace } = await import(`file://${pipelinePath.replace(/\\/g, '/')}`);
 
@@ -225,3 +225,60 @@ test('Workspace Boundary Containment (Issue #42): resolveAgentOutputs and checkA
   assert.equal(inputChecks[3].exists, false);
   assert.equal(inputChecks[3].count, 0);
 });
+
+test('Input Verifier Resilience, Bounded Text Previews, SVG Binary Summary & Async Range Media (Issue #69)', async () => {
+  const caseDir = path.join(testDir, 'issue69_case');
+  const standaloneAgent = path.join(caseDir, 'standalone_agent');
+  fs.mkdirSync(standaloneAgent, { recursive: true });
+
+  // 1. checkAgentInputs never crashes on empty string, malformed alias, unresolvable ${RUN_DIR}, or dangling symlink
+  const danglingLink = path.join(standaloneAgent, 'broken_link.md');
+  fs.symlinkSync(path.join(standaloneAgent, 'missing_target.md'), danglingLink);
+  const checks = checkAgentInputs(
+    standaloneAgent,
+    ['', '   ', 'BrokenAlias: ', '${RUN_DIR}/01_setup.md', 'broken_link.md'],
+    null,
+    null
+  );
+  assert.equal(checks.length, 5);
+  assert.equal(checks.every((c) => c.exists === false && c.count === 0), true);
+
+  // 2. .svg outputs return concise [Media/Binary file: ...] summary rather than raw XML dump
+  const svgFile = path.join(standaloneAgent, 'diagram.svg');
+  fs.writeFileSync(svgFile, '<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>', 'utf-8');
+  const svgOut = resolveAgentOutputs(standaloneAgent, ['diagram.svg'], caseDir, null, null);
+  assert.equal(svgOut.outputItems[0].exists, true);
+  assert.equal(svgOut.outputItems[0].mediaType, 'image');
+  assert.match(svgOut.deliverableContent, /^\[Media\/Binary file: diagram\.svg/);
+
+  // 3. Large text outputs (>256 KB) are capped cleanly with truncation notice
+  const bigFile = path.join(standaloneAgent, 'huge.jsonl');
+  fs.writeFileSync(bigFile, 'x'.repeat(MAX_TEXT_OUTPUT_PREVIEW_BYTES + 8192), 'utf-8');
+  const bigOut = resolveAgentOutputs(standaloneAgent, ['huge.jsonl'], caseDir, null, null);
+  assert.equal(bigOut.outputItems[0].exists, true);
+  assert.match(bigOut.deliverableContent, /\[Truncated output preview /);
+  assert.ok(Buffer.byteLength(bigOut.deliverableContent, 'utf8') < MAX_TEXT_OUTPUT_PREVIEW_BYTES + 256);
+
+  // 4. readMediaSlice supports full 200 reads, 206 HTTP Range requests, 416 invalid ranges, and auto-capped slices
+  const mediaBin = path.join(standaloneAgent, 'clip.mp4');
+  fs.writeFileSync(mediaBin, Buffer.from('0123456789ABCDEFGHIJ'));
+
+  const fullSlice = await readMediaSlice(mediaBin, null);
+  assert.equal(fullSlice.status, 200);
+  assert.equal(fullSlice.buffer.toString('utf8'), '0123456789ABCDEFGHIJ');
+  assert.equal(fullSlice.headers['Accept-Ranges'], 'bytes');
+
+  const rangeSlice = await readMediaSlice(mediaBin, 'bytes=4-9');
+  assert.equal(rangeSlice.status, 206);
+  assert.equal(rangeSlice.buffer.toString('utf8'), '456789');
+  assert.equal(rangeSlice.headers['Content-Range'], 'bytes 4-9/20');
+
+  const badRange = await readMediaSlice(mediaBin, 'bytes=50-60');
+  assert.equal(badRange.status, 416);
+
+  const cappedAuto = await readMediaSlice(mediaBin, null, 8);
+  assert.equal(cappedAuto.status, 206);
+  assert.equal(cappedAuto.buffer.toString('utf8'), '01234567');
+  assert.equal(cappedAuto.headers['Content-Range'], 'bytes 0-7/20');
+});
+
